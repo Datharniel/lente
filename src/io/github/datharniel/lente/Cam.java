@@ -1,0 +1,477 @@
+package io.github.datharniel.lente;
+
+import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.util.Range;
+import android.util.Rational;
+import android.util.Size;
+import android.util.SizeF;
+import android.view.Surface;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Camera2. A principal usa a câmara lógica com o zoom do sistema; as outras lentes são
+ * pedidas pelo ID físico, para o telemóvel não trocar de lente sozinho.
+ * Todos os métodos públicos correm na thread principal.
+ */
+final class Cam {
+    interface Listener {
+        void onReady();
+        void onLive();
+        void onFocusDone(boolean ok);
+        void onJpeg(byte[] data, float crop, String name);
+        void onRaw(Image raw, CameraCharacteristics ch, CaptureResult result, int exifOrientation, String name);
+        void onCaptureEnd();
+        void onError(String message);
+    }
+
+    private final Context context;
+    private final Settings s;
+    private final Listener out;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final CameraManager manager;
+    private HandlerThread thread;
+    private Handler bg;
+
+    private String logicalId;
+    private CameraCharacteristics logical;
+    private CameraDevice device;
+    private boolean opening;
+    private CameraCaptureSession session;
+    private CaptureRequest.Builder preview;
+    private ImageReader jpegReader, rawReader;
+    private Surface surface;
+    private SurfaceTexture texture;
+    private Lens lens;
+    private boolean usingPhysical, usingRaw;
+    private int generation, openGeneration;
+    int deviceRotation;
+
+    private boolean focusing;
+    private MeteringRectangle[] regions;
+    private int frame;
+
+    private boolean capturing;
+    private String shotName;
+    private float shotCrop;
+    private int shotOrientation;
+    private boolean jpegDone, resultDone;
+    private Image rawImage;
+    private CaptureResult rawResult;
+
+    final StringBuilder log = new StringBuilder();
+
+    Cam(Context c, Settings s, Listener l) {
+        context = c; this.s = s; out = l;
+        manager = (CameraManager) c.getSystemService(Context.CAMERA_SERVICE);
+    }
+
+    // ---- descobrir lentes ----
+
+    List<Lens> discover() throws CameraAccessException {
+        List<Lens> all = new ArrayList<Lens>();
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics c = manager.getCameraCharacteristics(id);
+            Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+            if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) { logicalId = id; logical = c; break; }
+        }
+        if (logical == null) return all;
+        Lens m = read(logical, null);
+        m.ratio = 1; m.zoomMin = 1;
+        Range<Float> z = Api.ZOOM_RANGE == null ? null : logical.get(Api.ZOOM_RANGE);
+        m.zoomMax = z == null ? 1 : Math.min(8, z.getUpper());
+        all.add(m);
+        float base = m.sensorWidthMm / m.focalMm;
+        for (String id : Api.physicalIds(logical)) {
+            try {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                Lens l = read(c, id);
+                l.ratio = base / (l.sensorWidthMm / l.focalMm);
+                note("física " + id + " razão " + l.ratio + " foco mín " + l.minFocus + " dpt");
+                // Perto de 1× e 2× são recortes do sensor principal, que o zoom do sistema já cobre.
+                if (l.ratio > 0.8f && l.ratio <= 2.6f) continue;
+                l.ratio = l.ratio < 1 ? Math.round(l.ratio * 10) / 10f : Math.round(l.ratio);
+                boolean dup = false;
+                for (Lens o : all) if (Math.abs(o.ratio / l.ratio - 1) < 0.15f) dup = true;
+                if (dup) continue;
+                l.zoomMin = l.ratio;
+                l.zoomMax = l.ratio * 4;
+                if (l.ratio > 1) m.zoomMax = Math.min(m.zoomMax, l.ratio * 0.95f);
+                all.add(l);
+            } catch (Exception e) { note("física " + id + ": " + e); }
+        }
+        java.util.Collections.sort(all, new java.util.Comparator<Lens>() {
+            @Override public int compare(Lens a, Lens b) { return Float.compare(a.ratio, b.ratio); }
+        });
+        return all;
+    }
+
+    private Lens read(CameraCharacteristics c, String id) {
+        Lens l = new Lens();
+        l.physicalId = id;
+        float[] f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        SizeF size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        l.focalMm = f != null && f.length > 0 ? f[0] : 1;
+        l.sensorWidthMm = size != null ? size.getWidth() : 1;
+        Float mf = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        l.minFocus = mf == null ? 0 : mf;
+        Integer cal = c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        l.focusCalibrated = cal != null && cal != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+        Range<Integer> iso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        Range<Long> t = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        l.manualExposure = iso != null && t != null;
+        if (l.manualExposure) {
+            l.isoMin = iso.getLower(); l.isoMax = iso.getUpper();
+            l.timeMin = Math.max(10000L, t.getLower()); l.timeMax = Math.min(8000000000L, t.getUpper());
+        }
+        Range<Integer> ev = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        Rational step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+        if (ev != null && step != null) { l.evMin = ev.getLower(); l.evMax = ev.getUpper(); l.evStep = step.floatValue(); }
+        l.raw = has(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW);
+        return l;
+    }
+
+    private static boolean has(int[] a, int v) {
+        if (a != null) for (int x : a) if (x == v) return true;
+        return false;
+    }
+
+    // ---- abrir e fechar ----
+
+    void start(SurfaceTexture t) {
+        texture = t;
+        if (device != null || opening || logicalId == null) return;
+        opening = true;
+        final int gen = ++openGeneration;
+        thread = new HandlerThread("camera");
+        thread.start();
+        bg = new Handler(thread.getLooper());
+        try {
+            manager.openCamera(logicalId, new CameraDevice.StateCallback() {
+                @Override public void onOpened(CameraDevice d) {
+                    if (gen != openGeneration) { d.close(); return; }
+                    opening = false; device = d; configure();
+                }
+                @Override public void onDisconnected(CameraDevice d) {
+                    d.close();
+                    if (gen == openGeneration) { stop(); out.onError("Outra app está a usar a câmara"); }
+                }
+                @Override public void onError(CameraDevice d, int code) {
+                    d.close();
+                    if (gen == openGeneration) { note("abrir: erro " + code); stop(); out.onError("A câmara não abriu (erro " + code + ")"); }
+                }
+            }, main);
+        } catch (SecurityException e) { opening = false; out.onError("Falta a permissão da câmara");
+        } catch (Exception e) { opening = false; note("abrir: " + e); out.onError("A câmara não abriu"); }
+    }
+
+    void stop() {
+        openGeneration++; generation++;
+        opening = false; focusing = false; capturing = false;
+        if (session != null) { try { session.close(); } catch (Exception e) { note("fechar: " + e); } session = null; }
+        if (device != null) { device.close(); device = null; }
+        closeReaders();
+        if (surface != null) { surface.release(); surface = null; }
+        if (thread != null) { thread.quitSafely(); thread = null; bg = null; }
+    }
+
+    private void closeReaders() {
+        if (rawImage != null) { rawImage.close(); rawImage = null; }
+        if (jpegReader != null) { jpegReader.close(); jpegReader = null; }
+        if (rawReader != null) { rawReader.close(); rawReader = null; }
+    }
+
+    /** Nova sessão para a lente escolhida (ou quando se liga/desliga o RAW). */
+    void configure() {
+        if (device == null || texture == null || s.lens == null) return;
+        lens = s.lens;
+        regions = null; focusing = false; capturing = false;
+        attempt(0);
+    }
+
+    private void attempt(final int level) {
+        // Da combinação ideal para a mais compatível.
+        final boolean wantRaw = s.raw && lens.raw;
+        final boolean phys = !lens.isMain();
+        final List<boolean[]> options = new ArrayList<boolean[]>();
+        if (wantRaw) options.add(new boolean[]{phys, true});
+        options.add(new boolean[]{phys, false});
+        if (phys) options.add(new boolean[]{false, false});
+        if (level >= options.size()) { out.onError("Esta lente não respondeu"); return; }
+        usingPhysical = options.get(level)[0];
+        usingRaw = options.get(level)[1];
+        s.systemZoom = !usingPhysical;
+        final int gen = ++generation;
+        try {
+            if (session != null) { session.close(); session = null; }
+            closeReaders();
+            if (surface != null) surface.release();
+            String pid = usingPhysical ? lens.physicalId : null;
+            StreamConfigurationMap map = chars().get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size js = largest(map.getOutputSizes(ImageFormat.JPEG), Integer.MAX_VALUE);
+            Size ps = largest(map.getOutputSizes(SurfaceTexture.class), 1920);
+            texture.setDefaultBufferSize(ps.getWidth(), ps.getHeight());
+            surface = new Surface(texture);
+            jpegReader = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
+            jpegReader.setOnImageAvailableListener(jpegListener(gen), bg);
+            List<Object> outs = new ArrayList<Object>();
+            outs.add(Api.output(surface, pid));
+            outs.add(Api.output(jpegReader.getSurface(), pid));
+            if (usingRaw) {
+                Size rs = largest(map.getOutputSizes(ImageFormat.RAW_SENSOR), Integer.MAX_VALUE);
+                rawReader = ImageReader.newInstance(rs.getWidth(), rs.getHeight(), ImageFormat.RAW_SENSOR, 2);
+                rawReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                    @Override public void onImageAvailable(ImageReader r) {
+                        final Image i = r.acquireNextImage();
+                        if (i == null) return;
+                        main.post(new Runnable() { @Override public void run() {
+                            if (gen != generation || !capturing || rawImage != null) { i.close(); return; }
+                            rawImage = i; finishShot();
+                        } });
+                    }
+                }, bg);
+                outs.add(Api.output(rawReader.getSurface(), pid));
+            }
+            note("sessão " + lens.ratio + "x física=" + usingPhysical + " raw=" + usingRaw + " jpeg=" + js + " visor=" + ps);
+            Api.createSession(device, outs, new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession cs) {
+                    if (gen != generation || device == null) { cs.close(); return; }
+                    session = cs;
+                    try {
+                        preview = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        preview.addTarget(surface);
+                        repeat();
+                        out.onReady();
+                    } catch (Exception e) { note("visor: " + e); attempt(level + 1); }
+                }
+                @Override public void onConfigureFailed(CameraCaptureSession cs) {
+                    if (gen != generation) return;
+                    note("combinação recusada");
+                    attempt(level + 1);
+                }
+            }, main);
+        } catch (Exception e) {
+            note("sessão: " + e);
+            attempt(level + 1);
+        }
+    }
+
+    private CameraCharacteristics chars() {
+        if (usingPhysical) try { return manager.getCameraCharacteristics(lens.physicalId); } catch (Exception e) { note("" + e); }
+        return logical;
+    }
+
+    /** Maior tamanho 4:3 com lado comprido até ao limite. */
+    private static Size largest(Size[] sizes, int maxWidth) {
+        Size best = null, any = null;
+        for (Size z : sizes) {
+            if (z.getWidth() > maxWidth) continue;
+            long area = (long) z.getWidth() * z.getHeight();
+            if (any == null || area > (long) any.getWidth() * any.getHeight()) any = z;
+            if (Math.abs(z.getWidth() / (float) z.getHeight() - 4 / 3f) > 0.02f) continue;
+            if (best == null || area > (long) best.getWidth() * best.getHeight()) best = z;
+        }
+        return best != null ? best : any != null ? any : sizes[0];
+    }
+
+    // ---- pedidos ----
+
+    private void apply(CaptureRequest.Builder b, boolean still) {
+        b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
+        if (Api.ZOOM_RATIO != null) b.set(Api.ZOOM_RATIO, usingPhysical ? 1f : s.zoom);
+        if (lens.minFocus <= 0) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+        } else if (focusing) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO);
+        } else if (s.focusAuto) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        } else {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, s.focusPos * lens.minFocus);
+        }
+        b.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+        b.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
+        if (s.expAuto || !lens.manualExposure) {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, s.ev);
+        } else {
+            double[] e = still ? new double[]{s.timeNs, s.iso}
+                    : Optics.previewExposure(s.timeNs, s.iso, 66000000.0, lens.isoMax);
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, (long) e[0]);
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, (int) Math.round(e[1]));
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, (long) e[0]));
+        }
+        b.set(CaptureRequest.CONTROL_AWB_MODE, Settings.WB_MODES[s.wb]);
+        b.set(CaptureRequest.FLASH_MODE, s.torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
+        if (has(chars().get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON))
+            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
+    }
+
+    /** Aplica as definições atuais ao visor. */
+    void update() {
+        if (session == null || preview == null) return;
+        try { repeat(); } catch (Exception e) { note("ajuste: " + e); }
+    }
+
+    private void repeat() throws CameraAccessException {
+        apply(preview, false);
+        session.setRepeatingRequest(preview.build(), callback(generation), main);
+    }
+
+    /** Foca uma vez no ponto tocado; no fim o valor passa para o marcador. */
+    void focusAt(float u, float v) {
+        if (session == null || preview == null) return;
+        Integer so = logical.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        float[] p = Optics.viewToSensor(u, v, so == null ? 90 : so);
+        Rect a = chars().get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        int w = a.width() / 8, h = a.height() / 8;
+        int x = (int) Optics.clamp(p[0] * a.width() - w / 2f, 0, a.width() - w - 1);
+        int y = (int) Optics.clamp(p[1] * a.height() - h / 2f, 0, a.height() - h - 1);
+        regions = new MeteringRectangle[]{new MeteringRectangle(x, y, w, h, MeteringRectangle.METERING_WEIGHT_MAX)};
+        try {
+            if (lens.minFocus <= 0) { repeat(); out.onFocusDone(true); return; }
+            focusing = true;
+            repeat();
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
+            final int gen = generation;
+            final CaptureRequest start = preview.build();
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+            session.capture(start, callback(gen), main);
+            focusStarted = android.os.SystemClock.uptimeMillis();
+        } catch (Exception e) { focusing = false; note("focar: " + e); out.onFocusDone(false); }
+    }
+
+    private long focusStarted;
+
+    void cancelFocus() { focusing = false; }
+
+    private CameraCaptureSession.CaptureCallback callback(final int gen) {
+        return new CameraCaptureSession.CaptureCallback() {
+            @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest q, TotalCaptureResult total) {
+                if (gen != generation) return;
+                CaptureResult r = usingPhysical ? Api.physical(total, lens.physicalId) : total;
+                Float fd = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
+                if (fd != null && lens.minFocus > 0) s.liveFocusPos = Optics.clamp(fd / lens.minFocus, 0, 1);
+                Long t = r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                Integer iso = r.get(CaptureResult.SENSOR_SENSITIVITY);
+                if (t != null) s.liveTimeNs = t;
+                if (iso != null) s.liveIso = iso;
+                if (focusing) {
+                    Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
+                    if (af == null) af = total.get(CaptureResult.CONTROL_AF_STATE);
+                    long dt = android.os.SystemClock.uptimeMillis() - focusStarted;
+                    boolean ok = af != null && af == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED;
+                    boolean bad = af != null && af == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+                    if (dt > 150 && (ok || bad) || dt > 2500) {
+                        focusing = false;
+                        s.focusAuto = false;
+                        s.focusPos = s.liveFocusPos;
+                        update();
+                        out.onFocusDone(ok);
+                    }
+                }
+                if (frame++ % 4 == 0) out.onLive();
+            }
+        };
+    }
+
+    // ---- fotografia ----
+
+    boolean capture() {
+        if (session == null || jpegReader == null || capturing || focusing) return false;
+        try {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            b.addTarget(jpegReader.getSurface());
+            if (usingRaw) b.addTarget(rawReader.getSurface());
+            apply(b, true);
+            Integer so = logical.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            shotOrientation = ((so == null ? 90 : so) + deviceRotation) % 360;
+            b.set(CaptureRequest.JPEG_ORIENTATION, shotOrientation);
+            b.set(CaptureRequest.JPEG_QUALITY, (byte) 97);
+            shotName = Saver.name();
+            shotCrop = s.appCrop();
+            capturing = true; jpegDone = false; resultDone = false; rawResult = null;
+            final int gen = generation;
+            session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest q, TotalCaptureResult r) {
+                    if (gen != generation) return;
+                    rawResult = usingPhysical ? Api.physical(r, lens.physicalId) : r;
+                    resultDone = true;
+                    finishShot();
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest q, CaptureFailure f) {
+                    if (gen != generation) return;
+                    note("foto falhou: " + f.getReason());
+                    capturing = false;
+                    out.onCaptureEnd();
+                    out.onError("A foto falhou, tenta outra vez");
+                }
+            }, main);
+            return true;
+        } catch (Exception e) { capturing = false; note("foto: " + e); return false; }
+    }
+
+    private ImageReader.OnImageAvailableListener jpegListener(final int gen) {
+        return new ImageReader.OnImageAvailableListener() {
+            @Override public void onImageAvailable(ImageReader r) {
+                Image i = r.acquireNextImage();
+                if (i == null) return;
+                ByteBuffer b = i.getPlanes()[0].getBuffer();
+                final byte[] data = new byte[b.remaining()];
+                b.get(data);
+                i.close();
+                main.post(new Runnable() { @Override public void run() {
+                    out.onJpeg(data, shotCrop, shotName);
+                    if (gen != generation) return;
+                    jpegDone = true;
+                    finishShot();
+                } });
+            }
+        };
+    }
+
+    private void finishShot() {
+        if (!capturing || !jpegDone || !resultDone || (usingRaw && rawImage == null)) return;
+        if (usingRaw) {
+            int exif = shotOrientation == 90 ? 6 : shotOrientation == 180 ? 3 : shotOrientation == 270 ? 8 : 1;
+            Image i = rawImage;
+            rawImage = null;
+            out.onRaw(i, chars(), rawResult, exif, shotName);
+        }
+        capturing = false;
+        out.onCaptureEnd();
+    }
+
+    // ---- diagnóstico ----
+
+    private void note(String t) {
+        if (log.length() > 6000) log.delete(0, 3000);
+        log.append(t).append('\n');
+    }
+
+    String diagnostics(List<Lens> lenses) {
+        StringBuilder b = new StringBuilder("Lente · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE + "\n");
+        for (Lens l : lenses)
+            b.append(l.ratio).append("x id=").append(l.physicalId).append(" foco=").append(l.minFocus)
+                    .append(" calibrado=").append(l.focusCalibrated).append(" iso=").append(l.isoMin).append('-').append(l.isoMax)
+                    .append(" tempo=").append(l.timeMin).append('-').append(l.timeMax).append(" zoom=").append(l.zoomMax)
+                    .append(" raw=").append(l.raw).append('\n');
+        return b.append("pedido foco=").append(s.focusPos).append(" real=").append(s.liveFocusPos).append('\n').append(log).toString();
+    }
+}

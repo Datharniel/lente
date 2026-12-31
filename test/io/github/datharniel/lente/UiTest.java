@@ -1,0 +1,100 @@
+package io.github.datharniel.lente;
+import android.content.Context; import android.graphics.*; import android.view.MotionEvent;
+import java.awt.*; import java.awt.image.BufferedImage; import java.io.File; import java.util.*;
+
+/** Corre o Hud verdadeiro em perfis aproximados dos três Pixel, com toques, e grava imagens. */
+public class UiTest {
+    static int checks;
+    static void ok(boolean b, String m) { checks++; if (!b) throw new AssertionError(m); }
+    static Lens lens(String id, float ratio, float focal, float sensorW, float minFocus) {
+        Lens l = new Lens(); l.physicalId = id; l.ratio = ratio; l.focalMm = focal; l.sensorWidthMm = sensorW; l.minFocus = minFocus;
+        l.focusCalibrated = true; l.evMin = -24; l.evMax = 24; l.evStep = 1 / 6f; l.isoMin = 50; l.isoMax = 6400; l.timeMin = 20000; l.timeMax = 8000000000L; l.raw = true;
+        l.zoomMin = ratio; l.zoomMax = id == null ? 8 : ratio * 4; return l;
+    }
+    static class H implements Hud.Host {
+        String last = ""; Settings s;
+        public void onChip(int i) { s.select(i); s.systemZoom = s.lens.isMain(); last = "chip" + i; } public void onSettings() { last = "set"; }
+        public void onToggle(int w) { last = "toggle" + w; } public void onTapFocus(float u, float v) { last = String.format(Locale.ROOT, "focus %.2f %.2f", u, v); }
+        public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() {} public void onTick() {}
+    }
+    static void tap(Hud h, float x, float y) { h.onTouchEvent(new MotionEvent(0, x, y)); h.onTouchEvent(new MotionEvent(1, x, y)); }
+    static float f(Hud h, String n) { try { java.lang.reflect.Field q = Hud.class.getDeclaredField(n); q.setAccessible(true); return q.getFloat(h); } catch (Exception e) { throw new RuntimeException(e); } }
+
+    static BufferedImage scene(int w, int h, boolean macro) {
+        BufferedImage i = new BufferedImage(w, h, 1); Graphics2D g = i.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        if (macro) {
+            g.setPaint(new GradientPaint(0, 0, new java.awt.Color(0x3E5B3A), w, h, new java.awt.Color(0x172A1B))); g.fillRect(0, 0, w, h);
+            Random r = new Random(4);
+            for (int k = 0; k < 24; k++) { g.setColor(new java.awt.Color(150, 190, 120, 26)); int z = 80 + r.nextInt(220); g.fillOval(r.nextInt(w), r.nextInt(h), z, z); }
+            for (int ring = 0; ring < 2; ring++) for (int k = 0; k < 14; k++) { Graphics2D q = (Graphics2D) g.create(); q.translate(w / 2, h / 2 - 40); q.rotate(Math.PI * 2 * (k + ring * .5) / 14);
+                q.setPaint(new GradientPaint(0, 0, new java.awt.Color(ring == 0 ? 0xD9A6C6 : 0xF0CFE2), 0, -w * .42f, new java.awt.Color(0xFBEFF6))); q.fillOval(-w / 22, -(int) (w * .42), w / 11, (int) (w * .34)); q.dispose(); }
+            for (int k = 0; k < 900; k++) { double a = k * 2.39996, d = Math.sqrt(k) * w / 270.0; g.setColor(new java.awt.Color(k % 3 == 0 ? 0xB9791A : 0xF2C14B)); g.fillOval((int) (w / 2 + Math.cos(a) * d), (int) (h / 2 - 40 + Math.sin(a) * d), 9, 9); }
+        } else {
+            g.setPaint(new GradientPaint(0, 0, new java.awt.Color(0x7FA6C9), 0, h * .6f, new java.awt.Color(0xF0D9BE))); g.fillRect(0, 0, w, h);
+            int[] cs = {0x9DAFC0, 0x6F8699, 0x465D6C, 0x23363F};
+            for (int m = 0; m < 4; m++) { java.awt.Polygon p = new java.awt.Polygon(); p.addPoint(0, h); for (int x = 0; x <= w; x += 8) p.addPoint(x, (int) (h * (.42 + m * .13) + Math.sin(x * .004 * (m + 1) + m * 2) * h * .05 + Math.sin(x * .017 + m) * h * .012)); p.addPoint(w, h); g.setColor(new java.awt.Color(cs[m])); g.fill(p); }
+        }
+        return i;
+    }
+    static void shot(Hud h, boolean macro, String file) throws Exception {
+        BufferedImage i = new BufferedImage(h.getWidth(), h.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        int w = (int) h.view.width(), vh = (int) h.view.height();
+        BufferedImage sc = scene(w, vh, macro); i.createGraphics().drawImage(sc, 0, (int) h.view.top, null);
+        if (h.s.peaking) {
+            BufferedImage sm = new BufferedImage(360, 480, 2); Graphics2D g = sm.createGraphics(); g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR); g.drawImage(sc, 0, 0, 360, 480, null);
+            int[] px = sm.getRGB(0, 0, 360, 480, null, 0, 360), o = new int[px.length]; Peaking.run(px, 360, 480, 0xFF5C39, o);
+            BufferedImage pk = new BufferedImage(360, 480, 2); pk.setRGB(0, 0, 360, 480, o, 0, 360); h.peakBitmap = new Bitmap(pk);
+        }
+        h.thumb = new Bitmap(scene(160, 200, !macro));
+        for (int k = 0; k < 30; k++) h.draw(new android.graphics.Canvas(new BufferedImage(h.getWidth(), h.getHeight(), 2)));
+        h.draw(new android.graphics.Canvas(i)); new File("build/ui").mkdirs(); javax.imageio.ImageIO.write(i, "png", new File("build/ui/" + file + ".png"));
+    }
+
+    static void phone(String name, int w, int h, float density, int insetTop, java.util.List<Lens> ls, String chips, boolean macroMain) throws Exception {
+        Settings s = new Settings(); s.build(ls);
+        StringBuilder b = new StringBuilder(); for (Settings.Chip c : s.chips) b.append(c.label).append(' ');
+        ok(b.toString().trim().equals(chips), name + " chips: " + b);
+        ok(s.lens.isMain() && s.zoom == 1 && s.focusAuto, name + " arranque");
+        Context c = new Context(); c.r.m.density = density; H host = new H(); host.s = s; Hud hud = new Hud(c, s, host);
+        hud.size(w, h); hud.setInsets(insetTop, (int) (24 * density));
+        float d = density, chipsY = f(hud, "chipsY"), tabs = f(hud, "tabsY"), ruler = f(hud, "rulerY"), val = f(hud, "valueY"), sh = f(hud, "shutterY"), bar = f(hud, "barY");
+        ok(hud.view.top >= bar + 20 * d, name + " barra tapa o visor"); ok(val - 14 * d >= hud.view.bottom, name + " valor tapa o visor");
+        ok(sh + 38 * d <= h - 24 * d, name + " obturador fora do ecrã " + (h - 24 * d - sh) / d); ok(tabs + 20 * d < sh - 38 * d, name + " separadores tocam no obturador");
+        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .83f, sh); ok(host.last.equals("toggle5"), "temporizador"); tap(hud, w * .17f, sh); ok(host.last.equals("thumb"), "miniatura");
+        for (int i = 0; i < 5; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
+        tap(hud, w / 4f, hud.view.top + hud.view.height() / 4); ok(host.last.equals("focus 0.25 0.25"), "toque " + host.last);
+        for (int i = 0; i < 6; i++) { tap(hud, 12 * d + (w - 24 * d) * (i + .5f) / 6, tabs); ok(s.tab == i, "tab " + i); }
+        s.tab = 0; s.grid = false; shot(hud, false, name + "-normal");
+        for (int i = 0; i < s.chips.size(); i++) { tap(hud, w / 2f + (i - (s.chips.size() - 1) / 2f) * 48 * d, chipsY); ok(host.last.equals("chip" + i) && s.chip == i, "chip " + i); }
+        tap(hud, w / 2f + (0 - (s.chips.size() - 1) / 2f) * 48 * d, chipsY);
+        ok(s.isMacro() && !s.focusAuto && s.focusPos == 1 && s.lens.isMain() == macroMain, name + " macro");
+        // arrastar a régua muda o foco e fica manual
+        hud.onTouchEvent(new MotionEvent(0, w / 2f, ruler + 8 * d)); for (int k = 1; k <= 20; k++) hud.onTouchEvent(new MotionEvent(2, w / 2f + k * 9 * d, ruler + 8 * d)); hud.onTouchEvent(new MotionEvent(1, w / 2f + 180 * d, ruler + 8 * d));
+        ok(Math.abs(s.focusPos - .8f) < .02, "régua " + s.focusPos);
+        s.peaking = true; shot(hud, true, name + "-macro"); s.peaking = false;
+        // tempo manual parte da exposição automática; o A devolve
+        s.liveIso = 200; s.liveTimeNs = 8000000L; s.tab = Settings.TIME; s.setPos(Settings.TIME, s.pos(Settings.TIME)); ok(!s.expAuto && s.iso == 200 && Math.abs(s.timeNs / 8e6 - 1) < .15, "exposição");
+        ok(!s.enabled(Settings.EV), "EV só em automático"); hud.setDeviceRotation(90); shot(hud, false, name + "-tempo"); hud.setDeviceRotation(0);
+        tap(hud, 40 * d, val); ok(s.expAuto, "botão A");
+        // pinça
+        s.select(1); s.tab = Settings.ZOOM; float z = s.zoom, cy = hud.view.centerY();
+        hud.onTouchEvent(new MotionEvent(0, 400, cy)); hud.onTouchEvent(new MotionEvent(5, 400, cy, 500, cy)); hud.onTouchEvent(new MotionEvent(2, 400, cy, 600, cy)); hud.onTouchEvent(new MotionEvent(1, 400, cy));
+        ok(Math.abs(s.zoom / z - 2) < .01, "pinça " + s.zoom);
+        // regressar da macro a uma lente normal volta ao automático
+        s.select(0); s.select(2); ok(s.focusAuto, "auto depois da macro");
+        for (Settings.Chip k : s.chips) if (k.lens.minFocus == 0) { s.select(s.chips.indexOf(k)); ok(!s.enabled(0) && s.value(0).equals("Foco fixo"), "foco fixo"); }
+        for (int p = 0; p < 6; p++) for (int i = 0; i <= 50; i++) { float q = i / 50f; s.select(2); s.expAuto = true; s.setPos(p, q); ok(Math.abs(s.pos(p) - q) < 1.01f / s.steps(p), "ida e volta " + p + " " + q + " " + s.pos(p)); ok(s.value(p).length() > 0, "etiqueta"); }
+    }
+
+    public static void main(String[] a) throws Exception {
+        phone("pixel-8a", 1080, 2400, 2.625f, 118, Arrays.asList(lens("3", .5f, 1.9f, 5f, 0), lens(null, 1, 5.4f, 8.2f, 8)), "macro ,5 1 2 4", true);
+        phone("pixel-9a", 1080, 2424, 2.625f, 118, Arrays.asList(lens("3", .5f, 1.9f, 5f, 0), lens(null, 1, 4.6f, 6.4f, 12)), "macro ,5 1 2 4", true);
+        phone("pixel-8-pro", 1344, 2992, 3f, 140, Arrays.asList(lens("4", .5f, 2f, 6.4f, 40), lens(null, 1, 6.9f, 9.8f, 5), lens("5", 5, 18f, 6.4f, 2)), "macro ,5 1 2 5", false);
+        phone("pixel-8-pro-fhd", 1008, 2244, 2.25f, 105, Arrays.asList(lens("4", .5f, 2f, 6.4f, 40), lens(null, 1, 6.9f, 9.8f, 5), lens("5", 5, 18f, 6.4f, 2)), "macro ,5 1 2 5", false);
+        ok(Optics.timeLabel(8000000).equals("1/125") && Optics.timeLabel(2000000000L).equals("2 s"), "tempos");
+        ok(Optics.zoomLabel(1.7f).equals("1,7") && Optics.focusLabel(0, 10, true).equals("∞") && Optics.focusLabel(1, 40, true).equals("2,5 cm"), "etiquetas " + Optics.focusLabel(1, 40, true));
+        float[] q = Optics.viewToSensor(0.25f, 0.1f, 90); ok(q[0] == .1f && q[1] == .75f, "sensor");
+        System.out.println(checks + " verificações OK");
+    }
+}
