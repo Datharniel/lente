@@ -8,8 +8,6 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
-[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.5.0, com noite em tripé.
-
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
@@ -25,7 +23,7 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 - **Tocar no visor**: foca uma vez nesse ponto e passa o valor para a régua.
 - **Modo**, ao lado do obturador:
   - **Foto**: uma foto. Prender o botão faz uma rajada, com o foco a variar um pouco se estiver manual; a miniatura fica com a mais nítida.
-  - **Limpa**: junta até 12 fotos RAW numa só, com menos grão, mais detalhe e luzes que não rebentam. Demora uns segundos.
+  - **Limpa**: junta até 12 fotos RAW numa só, com menos grão, mais detalhe e luzes que não rebentam. Demora uns segundos. Com o telemóvel pousado e pouca luz passa a **Tripé**, com exposições longas.
   - **Pilha**: marca o ponto mais próximo e o mais distante, e a app junta até 15 fotos numa toda focada. Com o telemóvel apoiado.
 - **Vídeo**, na câmara de filmar ao lado do obturador: 4K ou 1080p, a 24, 30 ou 60 fps conforme a câmara, com os mesmos controlos manuais, zoom entre lentes a gravar, pausa, estabilização e som.
 - **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente.
@@ -45,7 +43,7 @@ A app liga-se apenas ao GitHub, para procurar e descarregar versões novas. As f
 
 A Limpa trabalha com o que o sensor vê, e não com JPEGs. Tira uma foto normal e até 12 RAW com menos ISO, para as luzes não rebentarem. Alinha-as, deixa de fora o que se mexeu e junta as amostras de cor diretamente (`RawFusion.java`); depois tira o grão que sobra, equilibra luzes e sombras e afia (`Develop.java`). Com zoom, a tremura da mão recupera detalhe entre píxeis. Se o RAW não corresponder à foto normal, fica a normal.
 
-A partir da 1.5.0, com o telemóvel parado e pouca luz, a Limpa passa a **Tripé**: até 12 exposições longas, de até 4 s cada, com ISO baixo. Tocar no obturador acaba antes, com as que já houver.
+Com o telemóvel parado e pouca luz, a Limpa passa a **Tripé**: até 12 exposições longas, de até 4 s cada, com ISO baixo. Tocar no obturador acaba antes, com as que já houver.
 
 Com o RAW ligado, guarda também um DNG de 16 bits já junto. Amostra RAW, no menu, prepara depois de uma Limpa uma amostra (recortes RAW e metadados, sem localização) para afinar o motor.
 
