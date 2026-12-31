@@ -26,8 +26,10 @@ final class Updates {
     private Updates() {}
     private static final String BASE = "https://raw.githubusercontent.com/Datharniel/lente/main/dist/";
 
-    private static byte[] get(String file, int max) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(BASE + file).openConnection();
+    private static byte[] get(String file, String fresh, int max) throws IOException {
+        // O GitHub guarda cópias durante minutos; o número a mais no endereço pede a versão do momento.
+        HttpURLConnection c = (HttpURLConnection) new URL(BASE + file + "?v=" + fresh).openConnection();
+        c.setUseCaches(false);
         c.setConnectTimeout(10000); c.setReadTimeout(15000);
         try {
             if (c.getResponseCode() != 200) throw new IOException("resposta " + c.getResponseCode());
@@ -41,16 +43,16 @@ final class Updates {
     }
 
     static String latest() throws IOException {
-        String v = new String(get("latest.txt", 100), "UTF-8").trim();
+        String v = new String(get("latest.txt", String.valueOf(System.currentTimeMillis() / 1000), 100), "UTF-8").trim();
         if (!v.matches("\\d{1,3}(\\.\\d{1,3}){1,2}")) throw new IOException("versão ilegível");
         return v;
     }
 
     /** Descarrega e confirma que é mesmo esta app, numa versão acima da instalada. */
-    static File download(Context c) throws IOException {
+    static File download(Context c, String version) throws IOException {
         File f = new File(c.getCacheDir(), "update.apk");
         FileOutputStream o = new FileOutputStream(f);
-        try { o.write(get("Lente.apk", 60000000)); } finally { o.close(); }
+        try { o.write(get("Lente.apk", version, 60000000)); } finally { o.close(); }
         PackageInfo p = c.getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
         if (p == null || !c.getPackageName().equals(p.packageName) || !Optics.newer(p.versionName, version(c))) {
             f.delete();

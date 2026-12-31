@@ -72,7 +72,7 @@ public class UiTest {
         hud.onTouchEvent(new MotionEvent(0, w / 2f, sh)); hud.later.run(); ok(host.last.equals("bursttrue"), "rajada"); hud.onTouchEvent(new MotionEvent(1, w / 2f, sh)); ok(host.last.equals("burstfalse"), "fim da rajada " + host.last);
         // menu
         tap(hud, w * .9f, bar); ok(hud.sheet == Hud.SHEET_MENU, "menu"); float tw = (w - 56 * d) / 3;
-        int[] item = {5, 6, 7, 8, 9, 10, 11, 18, 19, 20}; for (int i = 0; i < 10; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + item[i]), "menu " + i + host.last); }
+        int[] item = {5, 6, 7, 8, 9, 10, 18, 19, 20, 11, 21}; for (int i = 0; i < 11; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + item[i]), "menu " + i + host.last); }
         s.grid = s.level = s.histogram = s.zebra = true; hud.update = "1.3.0"; hud.roll = 4; hud.histogram = Analysis.histogram(new int[]{0}); shot(hud, false, name + "-menu"); s.grid = s.level = s.histogram = s.zebra = false; hud.update = null;
         tap(hud, w / 2f, hud.view.bottom - 30 * d); ok(hud.sheet == Hud.NONE, "fechar menu");
         // memórias

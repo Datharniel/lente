@@ -30,8 +30,9 @@ final class Hud extends View {
     }
 
     static final int T_TORCH = 0, T_PEAK = 1, T_LOUPE = 2, T_MEMORY = 3, T_MENU = 4, T_GRID = 5, T_LEVEL = 6,
-            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20;
-    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Autoatualizar", "Estabilizar", "Som", "Amostra RAW"};
+            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20, T_NOW = 21;
+    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Estabilizar", "Som", "Amostra RAW", "Autoatualizar", "Atualizar já"};
+    private static final int[] ITEMS = {T_GRID, T_LEVEL, T_HISTOGRAM, T_ZEBRA, T_RAW, T_TIMER, T_STABILIZE, T_SOUND, T_SAMPLE, T_UPDATE, T_NOW};
     static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2;
     private static final float[] SPACING = {9, 11, 16, 24, 16, 92};
     private static final int WHITE = 0xFFFFFFFF, DIM = 0xFF9AA09C, DARK = 0xFF101411;
@@ -305,7 +306,7 @@ final class Hud extends View {
         fill(0xF2161B18);
         c.drawRoundRect(r, 24 * d, 24 * d, p);
         p.setTextAlign(Paint.Align.CENTER);
-        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, update != null || autoUpdate, s.stabilize, s.sound, false};
+        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, s.stabilize, s.sound, false, autoUpdate, update != null};
         for (int i = 0; i < n; i++) {
             tile(i, r);
             float x = r.centerX(), y = r.centerY(), w = r.width() - 12 * d;
@@ -315,7 +316,7 @@ final class Hud extends View {
                 int col = on[i] ? DARK : WHITE;
                 icon(c, menuItem(i), x, y - 11 * d, col);
                 p.setTextAlign(Paint.Align.CENTER);
-                String l = i == 5 && s.timer > 0 ? "Tempo " + s.timer + " s" : i == 6 && update != null ? "Instalar " + update : MENU[i];
+                String l = i == 5 && s.timer > 0 ? "Tempo " + s.timer + " s" : ITEMS[i] == T_NOW && update != null ? "Instalar " + update : MENU[i];
                 text(c, l, x, y + 20 * d, 12.5f, col, medium, false);
             } else if (i < s.memories.size()) {
                 fill(0xFF2A302C);
@@ -332,7 +333,7 @@ final class Hud extends View {
         }
     }
 
-    private static int menuItem(int i) { return i == 7 ? T_STABILIZE : i == 8 ? T_SOUND : i == 9 ? T_SAMPLE : T_GRID + i; }
+    private static int menuItem(int i) { return ITEMS[i]; }
 
     private String fit(String t, float sp, float w) {
         p.setTypeface(medium); p.setTextSize(sp * d);
@@ -510,6 +511,12 @@ final class Hud extends View {
                 c.drawLine(x - 9 * u, y + 1 * u, x - 9 * u, y + 8 * u, p);
                 c.drawLine(x - 9 * u, y + 8 * u, x + 9 * u, y + 8 * u, p);
                 c.drawLine(x + 9 * u, y + 8 * u, x + 9 * u, y + 1 * u, p);
+                break;
+            case T_NOW:
+                r.set(x - 8 * u, y - 8 * u, x + 8 * u, y + 8 * u);
+                c.drawArc(r, -60, 290, false, p);
+                c.drawLine(x + 4 * u, y - 7 * u, x + 4.6f * u, y - 11.6f * u, p);
+                c.drawLine(x + 4 * u, y - 7 * u, x + 8.6f * u, y - 6.2f * u, p);
                 break;
             case T_UPDATE:
                 c.drawLine(x, y - 9 * u, x, y + 4 * u, p);

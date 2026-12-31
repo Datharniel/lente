@@ -251,7 +251,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onToggle(int which) {
         if (hud.busy) return;
         if (cam.isRecording() && (which == Hud.T_FLIP || which == Hud.T_VIDEO || which == Hud.T_QUALITY || which == Hud.T_STABILIZE
-                || which == Hud.T_SOUND || which == Hud.T_RAW || which == Hud.T_UPDATE || which == Hud.T_TIMER)) {
+                || which == Hud.T_SOUND || which == Hud.T_RAW || which == Hud.T_UPDATE || which == Hud.T_NOW || which == Hud.T_TIMER)) {
             hud.showToast("Só depois de parares de gravar");
             return;
         }
@@ -309,6 +309,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             case Hud.T_LEVEL: s.level = !s.level; listenLevel(); break;
             case Hud.T_HISTOGRAM: s.histogram = !s.histogram; break;
             case Hud.T_ZEBRA: s.zebra = !s.zebra; if (s.zebra) hud.showToast("As riscas marcam zonas queimadas"); break;
+            case Hud.T_NOW: hud.sheet = Hud.NONE; onUpdateNow(); break;
             case Hud.T_UPDATE:
                 onUpdateTile();
                 break;
@@ -773,19 +774,69 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         final SharedPreferences p = getPreferences(MODE_PRIVATE);
         hud.autoUpdate = p.getBoolean("autoUpdate", true) && Updates.allowed(this);
         showUpdate(p.getString("latest", null));
-        if (wantsUpdate) {   // volta das definições, onde se autoriza a instalação
-            wantsUpdate = false;
-            if (hud.autoUpdate) { if (hud.update != null) updateNow(); else hud.showToast("A Lente passa a atualizar-se sozinha"); }
+        if (UpdateReceiver.pending != null) {
+            final Intent ask = UpdateReceiver.pending;
+            UpdateReceiver.pending = null;
+            new AlertDialog.Builder(this).setTitle("Atualização pronta").setMessage("O Android precisa que confirmes a instalação da versão nova.")
+                    .setNegativeButton("Depois", null)
+                    .setPositiveButton("Instalar", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) { open(ask); } }).show();
             return;
         }
-        if (Math.abs(System.currentTimeMillis() - p.getLong("latestAt", 0)) < 6 * 3600000L) { prepareUpdate(false); return; }
+        if (wantsUpdate) {   // volta das definições, onde se autoriza a instalação
+            wantsUpdate = false;
+            if (Updates.allowed(this)) onUpdateNow(); else hud.showToast("Sem essa autorização não consigo atualizar");
+            return;
+        }
+        if (Math.abs(System.currentTimeMillis() - p.getLong("latestAt", 0)) < 20 * 60000L) { prepareUpdate(false); return; }
         new Thread("versao") { @Override public void run() {
             try {
                 final String v = Updates.latest();
                 p.edit().putLong("latestAt", System.currentTimeMillis()).putString("latest", v).apply();
-                main.post(new Runnable() { @Override public void run() { showUpdate(v); prepareUpdate(false); } });
+                main.post(new Runnable() { @Override public void run() {
+                    boolean had = hud.update != null;
+                    showUpdate(v);
+                    if (hud.update != null && !had) hud.showToast("Há uma versão nova: a " + v);
+                    prepareUpdate(false);
+                } });
             } catch (Throwable e) { /* sem rede: tenta-se da próxima */ }
         } }.start();
+    }
+
+    /** Procura agora mesmo e instala logo, sem esperar que se saia da app. */
+    private void onUpdateNow() {
+        if (updating) { hud.showToast("Já estou a atualizar"); return; }
+        if (joining || hud.busy) { hud.showToast("Espera que a foto acabe"); return; }
+        if (!Updates.allowed(this)) { askInstallPermission(); return; }
+        updating = true;
+        hud.showToast("A procurar uma versão nova…");
+        final SharedPreferences p = getPreferences(MODE_PRIVATE);
+        new Thread("versao") { @Override public void run() {
+            String v = null;
+            try {
+                v = Updates.latest();
+                p.edit().putLong("latestAt", System.currentTimeMillis()).putString("latest", v).apply();
+            } catch (final Throwable e) { main.post(new Runnable() { @Override public void run() { cam.log.append("atualizar: ").append(e).append('\n'); } }); }
+            final String found = v;
+            main.post(new Runnable() { @Override public void run() {
+                updating = false;
+                if (found == null) { hud.showToast("Não consegui ver: há ligação à internet?"); return; }
+                showUpdate(found);
+                if (hud.update == null) hud.showToast("Já tens a última versão, a " + Updates.version(MainActivity.this));
+                else updateNow();
+            } });
+        } }.start();
+    }
+
+    private void askInstallPermission() {
+        new AlertDialog.Builder(this).setTitle("Autorizar atualizações")
+                .setMessage("Para a Lente se poder atualizar, o Android pede uma autorização. No ecrã seguinte, liga \"Permitir desta origem\" e volta atrás.")
+                .setNegativeButton("Agora não", null)
+                .setPositiveButton("Continuar", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
+                    wantsUpdate = true;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("autoUpdate", true).apply();
+                    try { startActivity(new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.fromParts("package", getPackageName(), null))); }
+                    catch (Exception e) { wantsUpdate = false; hud.showToast("Não consegui abrir as definições"); }
+                } }).show();
     }
 
     private void showUpdate(String v) {
@@ -798,10 +849,11 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         if (hud.update == null || updating || !(now || hud.autoUpdate)) return;
         updating = true;
         final Context app = getApplicationContext();
+        final String version = hud.update;
         new Thread("atualizar") { @Override public void run() {
             java.io.File f = null;
             String error = null;
-            try { f = Updates.download(app); } catch (Throwable e) { error = String.valueOf(e.getMessage()); }
+            try { f = Updates.download(app, version); } catch (Throwable e) { error = String.valueOf(e.getMessage()); }
             final java.io.File file = f;
             final String why = error;
             main.post(new Runnable() { @Override public void run() {
@@ -827,31 +879,23 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     private void updateNow() {
-        if (updating) return;
-        hud.showToast("A atualizar para a " + hud.update);
+        android.widget.Toast.makeText(this, "A Lente vai fechar para passar à " + hud.update + ". Volta a abri-la daqui a uns segundos.", android.widget.Toast.LENGTH_LONG).show();
         if (ready != null) installReady(); else prepareUpdate(true);
     }
 
+    void updateCancelled() { hud.showToast("Atualização cancelada"); }
+
     void updateFailed(String why) {
         cam.log.append("atualizar: ").append(why).append('\n');
-        hud.showToast("Não consegui atualizar, tenta mais tarde");
+        report("A atualização falhou");
     }
 
     private void onUpdateTile() {
-        SharedPreferences p = getPreferences(MODE_PRIVATE);
-        if (!Updates.allowed(this)) {
-            p.edit().putBoolean("autoUpdate", true).apply();
-            wantsUpdate = true;
-            try {
-                startActivity(new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.fromParts("package", getPackageName(), null)));
-                android.widget.Toast.makeText(this, "Autoriza a Lente a instalar atualizações e volta atrás", android.widget.Toast.LENGTH_LONG).show();
-            } catch (Exception e) { wantsUpdate = false; hud.showToast("Não consegui abrir as definições"); }
-        } else if (hud.update != null) updateNow();
-        else {
-            hud.autoUpdate = !hud.autoUpdate;
-            p.edit().putBoolean("autoUpdate", hud.autoUpdate).apply();
-            hud.showToast(hud.autoUpdate ? "Atualiza-se sozinha" : "Atualizações automáticas desligadas");
-        }
+        if (!Updates.allowed(this)) { askInstallPermission(); return; }
+        hud.autoUpdate = !hud.autoUpdate;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("autoUpdate", hud.autoUpdate).apply();
+        hud.showToast(hud.autoUpdate ? "Instala as versões novas quando saíres da app" : "Atualizações automáticas desligadas");
+        if (hud.autoUpdate) prepareUpdate(false);
     }
 
     @Override protected void onStart() { super.onStart(); current = this; }
