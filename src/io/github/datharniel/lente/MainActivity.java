@@ -278,6 +278,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 hud.showToast(s.sound ? "Vídeo com som" : "Vídeo sem som");
                 break;
             case Hud.T_PAUSE: pauseVideo(); break;
+            case Hud.T_SAMPLE: hud.sheet = Hud.NONE; onSample(); break;
             case Hud.T_TORCH:
                 if (s.video) {
                     if (s.front) { hud.showToast("A câmara da frente não tem luz"); break; }
@@ -611,22 +612,40 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onSample() {
         final RawBurst b = lastRaw;
-        if (b == null || joining) { hud.showToast(joining ? "Espera que a foto acabe" : "Tira primeiro uma foto Limpa"); return; }
+        if (b == null || joining) { 
+            new AlertDialog.Builder(this).setTitle("Amostra RAW").setMessage(joining ? "A foto ainda está a ser junta. Espera que o anel à volta da miniatura acabe e tenta outra vez."
+                    : "Primeiro tira uma foto no modo Limpa e espera que acabe. Depois volta aqui, sem fechar a app.").setPositiveButton("Está bem", null).show();
+            return;
+        }
         hud.showToast("A preparar a amostra…");
         final String diag = cam.diagnostics(lenses);
         final Context app = getApplicationContext();
         saver.execute(new Runnable() { @Override public void run() {
             try {
                 final Uri u = RawJob.sample(app, b, diag);
+                android.os.ParcelFileDescriptor f = app.getContentResolver().openFileDescriptor(u, "r");
+                if (f == null || f.getStatSize() <= 0) throw new java.io.IOException("o ficheiro ficou vazio");
+                final String size = Optics.comma(f.getStatSize() / 1048576f, 1) + " MB";
+                f.close();
                 main.post(new Runnable() { @Override public void run() {
-                    try {
-                        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, u)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Enviar amostra RAW"));
-                    } catch (Exception e) { hud.showToast("Ficou em Transferências, pasta Lente"); }
+                    if (!resumed) return;
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Amostra pronta")
+                            .setMessage("Está em Transferências (Download), na pasta Lente:\n\n" + b.name + "_amostra.zip\n" + size)
+                            .setPositiveButton("Partilhar", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
+                                Intent i = new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                i.setClipData(ClipData.newRawUri("Amostra RAW", u));
+                                open(Intent.createChooser(i, "Enviar amostra RAW"));
+                            } })
+                            .setNeutralButton("Abrir Transferências", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
+                                open(new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS));
+                            } })
+                            .setNegativeButton("Fechar", null).show();
                 } });
             } catch (final Throwable e) { main.post(new Runnable() { @Override public void run() { cam.log.append("amostra: ").append(RawJob.explain(e)); report("A amostra falhou"); } }); }
         } });
     }
+
+    private void open(Intent i) { try { startActivity(i); } catch (Exception e) { hud.showToast("Não encontrei uma app para isto"); } }
 
     private void logLater(final String t) { main.post(new Runnable() { @Override public void run() { cam.log.append(t).append('\n'); } }); }
 
