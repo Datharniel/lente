@@ -1,14 +1,12 @@
 # Lente
 
-**Câmara manual para Pixel.** Macro a um toque, lentes que não trocam sozinhas e foco à mão.
+**Câmara manual para Pixel, de foto e vídeo.** Macro a um toque, lentes que não trocam sozinhas nas fotos e foco à mão.
 
 👉 **[Descarregar a app (APK)](https://github.com/Datharniel/lente/raw/main/dist/Lente.apk)**
 
 Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
-
-[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.3.0, com vídeo.
 
 ## Instalar
 
@@ -27,6 +25,7 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
   - **Foto**: uma foto. Prender o botão faz uma rajada, com o foco a variar um pouco se estiver manual; a miniatura fica com a mais nítida.
   - **Limpa**: junta até 12 fotos para tirar o grão.
   - **Pilha**: marca o ponto mais próximo e o mais distante, e a app junta até 15 fotos numa toda focada. Com o telemóvel apoiado.
+- **Vídeo**, na câmara de filmar ao lado do obturador: 4K ou 1080p, a 24, 30 ou 60 fps conforme a câmara, com os mesmos controlos manuais, zoom entre lentes a gravar, pausa, estabilização e som.
 - **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente.
 - **Barra de cima**: flash ou luz contínua (nas selfies, o flash é o ecrã), contornos de foco, lupa, memórias (conjuntos guardados com nome) e menu (grelha, nível, histograma, zebras, RAW, temporizador, atualizações).
 - **Definições rápidas**: há um botão Lente para juntar ao painel do Android.
