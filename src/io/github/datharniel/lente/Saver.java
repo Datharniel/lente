@@ -101,7 +101,7 @@ final class Saver {
         return uri;
     }
 
-    private static final String[] TAGS = {"Orientation", "DateTime", "Make", "Model", "FNumber", "ExposureTime",
+    private static final String[] TAGS = {"Orientation", "DateTime", "DateTimeOriginal", "Make", "Model", "FNumber", "ExposureTime",
             "ISOSpeedRatings", "FocalLength", "WhiteBalance", "Flash", "SubSecTime",
             "SubSecTimeOriginal", "SubSecTimeDigitized", "DateTimeDigitized"};
 

@@ -58,6 +58,10 @@ public class RawFusionTest {
                 FusionTest.save(develop(RawFusion.merge(f, m, none), m, .5, false), "raw-" + (int) zoom);
             }
         }
+        // com distorção (valores do género dos de um Pixel) não pode ficar moldura preta
+        RawFusion.Meta m = meta(800, 608, 0, 200); m.distortion = new float[]{.03f, -.05f, .02f, 0, 0}; m.intrinsic = new float[]{560, 560, 402, 303, 0}; List<ShortBuffer> f = new ArrayList<ShortBuffer>(); for (int i = 0; i < 3; i++) f.add(shoot(m, new double[]{i * 2, -i * 3, 0}, .5, i, -999));
+        FusionTest.Mem o = develop(RawFusion.merge(f, m, none), m, .5, false); int dark = 0; for (int x = 0; x < o.w; x++) for (int y : new int[]{0, 1, o.h - 2, o.h - 1}) if ((o.p[y * o.w + x] & 0xFFFFFF) == 0) dark++; for (int y = 0; y < o.h; y++) for (int x : new int[]{0, 1, o.w - 2, o.w - 1}) if ((o.p[y * o.w + x] & 0xFFFFFF) == 0) dark++;
+        System.out.printf("distorcao: enquadramento %.3f, pixeis pretos na borda %d%n", m.zoom, dark); ok(dark == 0 && m.zoom > 1 && m.zoom < 1.1, "moldura");
         System.out.println("raw OK");
     }
 }

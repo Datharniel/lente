@@ -295,6 +295,7 @@ final class RawFusion {
             }
             progress.at(0.08f + 0.27f * (i + 1) / n);
         }
+        if (m.distortion != null && m.intrinsic != null) fit(m);
         final int[] size = outSize(m);
         final Linear out = new Linear(size[0], size[1]);
         out.frames = used;
@@ -342,8 +343,8 @@ final class RawFusion {
     }
 
     /** Coordenadas do sensor de um píxel de saída, com a distorção da lente corrigida. */
-    private static void toSensor(Meta m, Linear out, float x, float y, float[] p) {
-        double s = m.w / m.zoom / out.w, ox = (m.w - m.w / m.zoom) / 2, oy = (m.h - (double) s * out.h) / 2;
+    private static void toSensor(Meta m, int outW, int outH, float x, float y, float[] p) {
+        double s = m.w / m.zoom / outW, ox = (m.w - m.w / m.zoom) / 2, oy = (m.h - (double) s * outH) / 2;
         double rx = ox + (x + 0.5) * s - 0.5, ry = oy + (y + 0.5) * s - 0.5;
         if (m.distortion != null && m.intrinsic != null) {
             double fx = m.intrinsic[0], fy = m.intrinsic[1], cx = m.intrinsic[2], cy = m.intrinsic[3];
@@ -356,6 +357,29 @@ final class RawFusion {
         p[0] = (float) rx; p[1] = (float) ry;
     }
 
+    /**
+     * Endireitar a distorção puxa píxeis de fora do sensor para as bordas, que ficariam pretas.
+     * Aperta o enquadramento o mínimo para caber tudo dentro.
+     */
+    static void fit(Meta m) {
+        float zoom = m.zoom, margin = 3;
+        float[] p = new float[2];
+        for (int i = 0; i <= 100; i++) {
+            m.zoom = zoom * (1 + i * 0.002f);
+            int[] s = outSize(m);
+            boolean ok = true;
+            for (int k = 0; k <= 64 && ok; k++) for (int side = 0; side < 4 && ok; side++) {
+                float a = k / 64f;
+                toSensor(m, s[0], s[1], side == 0 ? 0 : side == 1 ? s[0] - 1 : a * (s[0] - 1), side == 2 ? 0 : side == 3 ? s[1] - 1 : a * (s[1] - 1), p);
+                ok = p[0] >= margin && p[1] >= margin && p[0] <= m.w - 1 - margin && p[1] <= m.h - 1 - margin;
+            }
+            if (ok) return;
+        }
+        // Uma calibração que não se resolve com 20 % de recorte não é de confiança.
+        m.zoom = zoom;
+        m.distortion = null;
+    }
+
     private static void mergeStrip(List<ShortBuffer> frames, Meta m, Linear out, Fusion.Gray ref, char[] refColor, int refI, double[][] t, Flow[] flows, int y0, int y1) {
         final int w = out.w, rows = y1 - y0, n = w * rows;
         float[] nr = new float[n], dr = new float[n], ng = new float[n], dg = new float[n], nb = new float[n], db = new float[n], d2 = new float[n];
@@ -364,7 +388,7 @@ final class RawFusion {
         float[] gx = new float[nx * ny], gy = new float[nx * ny], p = new float[2];
         float minY = 1e9f, maxY = -1e9f;
         for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) {
-            toSensor(m, out, i * NODE, y0 + j * NODE, p);
+            toSensor(m, w, out.h, i * NODE, y0 + j * NODE, p);
             gx[j * nx + i] = p[0]; gy[j * nx + i] = p[1];
             if (j * NODE <= rows + NODE - 1) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
         }

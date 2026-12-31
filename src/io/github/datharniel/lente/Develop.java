@@ -249,13 +249,35 @@ final class Develop {
             a = Fusion.blur2(ka, w, h, rad); b = Fusion.blur2(kb, w, h, rad);
 
             float target = look.target > 0 ? Math.max(0.12f, Math.min(0.62f, look.target)) : 0.42f;
+            for (int round = 0; round < 3; round++) { expose(lum, target); levels(lum); }
+            expose(lum, target);
+        }
+
+        /** Preto e branco da fotografia, em sRGB: r' = (r - black) · stretch. */
+        private float black, stretch = 1;
+
+        private void expose(float[] lum, float target) {
             float lo = -6, hi = 12;
             for (int it = 0; it < 18; it++) {
                 exposure = (lo + hi) / 2;
                 double s = 0;
-                for (int i = 0; i < lum.length; i++) s += srgb(knee((float) ((Math.pow(2, lum[i]) - floor) * Math.pow(2, gain(a[i] * lum[i] + b[i])))));
+                for (int i = 0; i < lum.length; i++) s += level(tone(lum, i));
                 if (s / lum.length < target) lo = exposure; else hi = exposure;
             }
+        }
+
+        private float tone(float[] lum, int i) { return srgb(knee((float) ((Math.pow(2, lum[i]) - floor) * Math.pow(2, gain(a[i] * lum[i] + b[i]))))); }
+
+        private float level(float v) { return Math.max(0, Math.min(1, (v - black) * stretch)); }
+
+        /** Dá um preto e um branco à cena, sem exagerar quando ela não os tem. */
+        private void levels(float[] lum) {
+            float[] v = new float[lum.length];
+            for (int i = 0; i < v.length; i++) v[i] = tone(lum, i);
+            Arrays.sort(v);
+            float low = v[(int) (v.length * 0.003f)], high = v[(int) (v.length * 0.996f)];
+            black = Math.max(0, Math.min(0.09f, low - 0.02f));
+            stretch = 1 / (Math.max(0.84f, Math.min(1, high + 0.025f)) - black);
         }
 
         private static float luminance(float[] c, float r, float g, float b) {
@@ -294,7 +316,7 @@ final class Develop {
                 r = r * q; g = g * q; bl = bl * q;
                 r += (t - r) * wash; g += (t - g) * wash; bl += (t - bl) * wash;
             }
-            return pack(r, g, bl, dither);
+            return 0xFF000000 | b8((srgb(r) - black) * stretch * 255 + dither) << 16 | b8((srgb(g) - black) * stretch * 255 + dither) << 8 | b8((srgb(bl) - black) * stretch * 255 + dither);
         }
     }
 }
