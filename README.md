@@ -8,8 +8,6 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
-Versão de teste 1.2.0, com câmara da frente e flash: [Lente-teste.apk](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk).
-
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
@@ -27,7 +25,8 @@ Versão de teste 1.2.0, com câmara da frente e flash: [Lente-teste.apk](https:/
   - **Foto**: uma foto. Prender o botão faz uma rajada, com o foco a variar um pouco se estiver manual; a miniatura fica com a mais nítida.
   - **Limpa**: junta até 12 fotos para tirar o grão.
   - **Pilha**: marca o ponto mais próximo e o mais distante, e a app junta até 15 fotos numa toda focada. Com o telemóvel apoiado.
-- **Barra de cima**: luz, contornos de foco, lupa, memórias (conjuntos guardados com nome) e menu (grelha, nível, histograma, zebras, RAW, temporizador, atualizações).
+- **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente.
+- **Barra de cima**: flash ou luz contínua (nas selfies, o flash é o ecrã), contornos de foco, lupa, memórias (conjuntos guardados com nome) e menu (grelha, nível, histograma, zebras, RAW, temporizador, atualizações).
 - **Definições rápidas**: há um botão Lente para juntar ao painel do Android.
 - **Teclas de volume**: disparam.
 
