@@ -10,6 +10,8 @@ final class Lens {
     /** Dioptrias à distância mínima; 0 = foco fixo. */
     float minFocus;
     boolean focusCalibrated;
+    /** Profundidade de campo aproximada, em dioptrias: o passo entre fotos de uma pilha. */
+    float depth = 0.4f;
     int isoMin = 50, isoMax = 3200;
     long timeMin = 20000L, timeMax = 1000000000L;
     int evMin, evMax;

@@ -15,7 +15,7 @@ public class UiTest {
         String last = ""; Settings s;
         public void onChip(int i) { s.select(i); s.systemZoom = s.lens.isMain(); last = "chip" + i; } public void onSettings() { last = "set"; }
         public void onToggle(int w) { last = "toggle" + w; } public void onTapFocus(float u, float v) { last = String.format(Locale.ROOT, "focus %.2f %.2f", u, v); }
-        public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() {} public void onTick() {}
+        public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() { last = "diag"; } public void onBurst(boolean on) { last = "burst" + on; } public void onMemory(int i) { last = "mem" + i; } public void onSaveMemory() { last = "save"; } public void onEditMemory(int i) { last = "edit" + i; } public void onTick() {}
     }
     static void tap(Hud h, float x, float y) { h.onTouchEvent(new MotionEvent(0, x, y)); h.onTouchEvent(new MotionEvent(1, x, y)); }
     static float f(Hud h, String n) { try { java.lang.reflect.Field q = Hud.class.getDeclaredField(n); q.setAccessible(true); return q.getFloat(h); } catch (Exception e) { throw new RuntimeException(e); } }
@@ -61,10 +61,31 @@ public class UiTest {
         float d = density, chipsY = f(hud, "chipsY"), tabs = f(hud, "tabsY"), ruler = f(hud, "rulerY"), val = f(hud, "valueY"), sh = f(hud, "shutterY"), bar = f(hud, "barY");
         ok(hud.view.top >= bar + 20 * d, name + " barra tapa o visor"); ok(val - 14 * d >= hud.view.bottom, name + " valor tapa o visor");
         ok(sh + 38 * d <= h - 24 * d, name + " obturador fora do ecrã " + (h - 24 * d - sh) / d); ok(tabs + 20 * d < sh - 38 * d, name + " separadores tocam no obturador");
-        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .83f, sh); ok(host.last.equals("toggle5"), "temporizador"); tap(hud, w * .17f, sh); ok(host.last.equals("thumb"), "miniatura");
-        for (int i = 0; i < 5; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
+        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .83f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .17f, sh); ok(host.last.equals("thumb"), "miniatura");
+        for (int i = 0; i < 3; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
         tap(hud, w / 4f, hud.view.top + hud.view.height() / 4); ok(host.last.equals("focus 0.25 0.25"), "toque " + host.last);
         for (int i = 0; i < 6; i++) { tap(hud, 12 * d + (w - 24 * d) * (i + .5f) / 6, tabs); ok(s.tab == i, "tab " + i); }
+        // prender o obturador = rajada, e largar não tira outra foto
+        hud.onTouchEvent(new MotionEvent(0, w / 2f, sh)); hud.later.run(); ok(host.last.equals("bursttrue"), "rajada"); hud.onTouchEvent(new MotionEvent(1, w / 2f, sh)); ok(host.last.equals("burstfalse"), "fim da rajada " + host.last);
+        // menu
+        tap(hud, w * .9f, bar); ok(hud.sheet == Hud.SHEET_MENU, "menu"); float tw = (w - 56 * d) / 3;
+        for (int i = 0; i < 7; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + (5 + i)), "menu " + i + host.last); }
+        s.grid = s.level = s.histogram = s.zebra = true; hud.update = "1.3.0"; hud.roll = 4; hud.histogram = Analysis.histogram(new int[]{0}); shot(hud, false, name + "-menu"); s.grid = s.level = s.histogram = s.zebra = false; hud.update = null;
+        tap(hud, w / 2f, hud.view.bottom - 60 * d); ok(hud.sheet == Hud.NONE, "fechar menu");
+        // memórias
+        s.memories.clear(); s.memories.add(new String[]{"Flores", s.save()}); s.setPos(Settings.TIME, .3f); s.memories.add(new String[]{"Lua por cima do rio", s.save()});
+        int iso = s.iso; long tn = s.timeNs; s.select(2); s.expAuto = true; ok(s.restore(s.memories.get(1)[1]) && !s.expAuto && s.iso == iso && s.timeNs == tn, "restaurar"); ok(s.restore(s.memories.get(0)[1]) && s.expAuto, "restaurar auto"); ok(!s.restore("x;1") && !s.restore(""), "memória estragada");
+        tap(hud, w * .7f, bar); shot(hud, false, name + "-memorias"); tap(hud, 20 * d + tw / 2, hud.view.top + 40 * d); ok(host.last.equals("mem0") && hud.sheet == Hud.NONE, "memória");
+        tap(hud, w * .7f, bar); tap(hud, 20 * d + 2 * (tw + 8 * d) + 9, hud.view.top + 40 * d); ok(host.last.equals("save"), "guardar");
+        tap(hud, w * .7f, bar); hud.onTouchEvent(new MotionEvent(0, 20 * d + tw / 2, hud.view.top + 40 * d)); hud.later.run(); hud.onTouchEvent(new MotionEvent(1, 20 * d + tw / 2, hud.view.top + 40 * d)); ok(host.last.equals("edit0"), "editar"); hud.sheet = 0;
+        for (Settings.Chip k : s.chips) { s.select(s.chips.indexOf(k)); String sv = s.save(); s.select(2); ok(s.restore(sv) && s.chips.get(s.chip) == k, "memória de " + k.label); }
+        // pilha
+        s.select(0); s.mode = Settings.STACK; s.tab = 0; float[] sp = s.stackPositions(); ok(sp.length >= 3 && sp.length <= 15 && sp[0] == 1 && sp[sp.length - 1] < 1, "pilha " + sp.length);
+        tap(hud, w - 50 * d, val); ok(s.stackA == 1 && host.last.equals("toggle13"), "início"); s.setPos(0, .7f); tap(hud, w - 50 * d, val); sp = s.stackPositions(); ok(Math.abs(sp[sp.length - 1] - .7f) < 1e-3, "fim"); System.out.println(name + ": pilha de " + sp.length + " fotos");
+        s.setPos(0, .85f); s.level = true; s.histogram = true; hud.roll = 0.3f; hud.shotProgress = .6f; hud.joinProgress = .4f; hud.histogram = Analysis.histogram(scene(360, 480, true).getRGB(0, 0, 360, 480, null, 0, 360)); shot(hud, true, name + "-pilha"); s.level = s.histogram = false; hud.shotProgress = hud.joinProgress = -1;
+        tap(hud, w - 50 * d, val); ok(s.stackA == -1, "limpar"); s.mode = 0; s.select(2);
+        for (int i = 0; i < 10; i++) { s.focusAuto = false; s.focusPos = 1; ok(s.burstFocus(i) <= 1 && s.burstFocus(i) > .5, "rajada foco"); }
+        s.focusAuto = true;
         s.tab = 0; s.grid = false; shot(hud, false, name + "-normal");
         for (int i = 0; i < s.chips.size(); i++) { tap(hud, w / 2f + (i - (s.chips.size() - 1) / 2f) * 48 * d, chipsY); ok(host.last.equals("chip" + i) && s.chip == i, "chip " + i); }
         tap(hud, w / 2f + (0 - (s.chips.size() - 1) / 2f) * 48 * d, chipsY);
@@ -95,6 +116,8 @@ public class UiTest {
         ok(Optics.timeLabel(8000000).equals("1/125") && Optics.timeLabel(2000000000L).equals("2 s"), "tempos");
         ok(Optics.zoomLabel(1.7f).equals("1,7") && Optics.focusLabel(0, 10, true).equals("∞") && Optics.focusLabel(1, 40, true).equals("2,5 cm"), "etiquetas " + Optics.focusLabel(1, 40, true));
         float[] q = Optics.viewToSensor(0.25f, 0.1f, 90); ok(q[0] == .1f && q[1] == .75f, "sensor");
+        ok(Optics.newer("1.2.0", "1.1.9") && Optics.newer("1.10.0", "1.9.0") && !Optics.newer("1.1.0", "1.1.0") && !Optics.newer("1.0", "1.0.1"), "versões");
+        int[] zb = new int[240]; Analysis.zebra(new int[]{0xFFFFFFFF, 0xFF808080}, 2, zb); ok(zb[0] != 0 && zb[1] == 0, "zebras");
         System.out.println(checks + " verificações OK");
     }
 }

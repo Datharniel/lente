@@ -11,6 +11,7 @@ public class Canvas { Graphics2D g; Deque<Graphics2D> st=new ArrayDeque<>();
  public void drawRoundRect(RectF r,float a,float b,Paint p){sh(new RoundRectangle2D.Float(r.left,r.top,r.width(),r.height(),2*a,2*b),p);}
  public void drawCircle(float x,float y,float r,Paint p){sh(new Ellipse2D.Float(x-r,y-r,2*r,2*r),p);}
  public void drawLine(float a,float b,float c,float d,Paint p){g.setColor(new Color(p.color,true));g.setStroke(new BasicStroke(p.w,BasicStroke.CAP_ROUND,BasicStroke.JOIN_ROUND));g.draw(new Line2D.Float(a,b,c,d));}
+ public void drawArc(RectF r,float a,float w,boolean c,Paint p){sh(new Arc2D.Float(r.left,r.top,r.width(),r.height(),-a,-w,Arc2D.OPEN),p);}
  public void drawPath(Path q,Paint p){sh(q.p,p);}
  public void drawText(String t,float x,float y,Paint p){g.setColor(new Color(p.color,true));g.setFont(p.font());float w=p.measureText(t);g.drawString(t,p.al==Paint.Align.CENTER?x-w/2:x,y);}
  public void drawBitmap(Bitmap b,Rect s,RectF r,Paint p){g.drawImage(b.i,(int)r.left,(int)r.top,(int)r.right,(int)r.bottom,s.left,s.top,s.right,s.bottom,null);} }

@@ -82,10 +82,30 @@ final class Saver {
     /** Recorte central sem ampliar: os píxeis que ficam são os que o sensor viu. */
     private static byte[] crop(Context c, byte[] data, float k) throws IOException {
         BitmapRegionDecoder dec = BitmapRegionDecoder.newInstance(data, 0, data.length, false);
-        int w = dec.getWidth(), h = dec.getHeight(), cw = Math.round(w / k), ch = Math.round(h / k);
-        Rect area = new Rect((w - cw) / 2, (h - ch) / 2, (w - cw) / 2 + cw, (h - ch) / 2 + ch);
-        Bitmap b = dec.decodeRegion(area, null);
+        int w = dec.getWidth(), h = dec.getHeight();
+        Bitmap b = dec.decodeRegion(centre(w, h, k), null);
         dec.recycle();
+        return encode(c, b, data);
+    }
+
+    private static Rect centre(int w, int h, float k) {
+        int cw = Math.round(w / k), ch = Math.round(h / k);
+        return new Rect((w - cw) / 2, (h - ch) / 2, (w - cw) / 2 + cw, (h - ch) / 2 + ch);
+    }
+
+    /** Resultado de várias fotos, com os dados EXIF de uma delas. */
+    static Uri merged(Context c, Bitmap b, byte[] original, float crop, String name) throws IOException {
+        if (crop > 1.01f) {
+            Rect r = centre(b.getWidth(), b.getHeight(), crop);
+            Bitmap k = Bitmap.createBitmap(b, r.left, r.top, r.width(), r.height());
+            b.recycle();
+            b = k;
+        }
+        return write(c, name + ".jpg", "image/jpeg", encode(c, b, original), null, null, null, 0);
+    }
+
+    /** JPEG novo a partir dos píxeis, com os EXIF do original. Recicla o bitmap. */
+    private static byte[] encode(Context c, Bitmap b, byte[] data) throws IOException {
         File in = File.createTempFile("in", ".jpg", c.getCacheDir()), out = File.createTempFile("out", ".jpg", c.getCacheDir());
         try {
             FileOutputStream o = new FileOutputStream(in);

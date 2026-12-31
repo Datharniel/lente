@@ -56,6 +56,15 @@ final class Optics {
         return s.replace('.', ',');
     }
 
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int p = i < x.length ? Integer.parseInt(x[i]) : 0, q = i < y.length ? Integer.parseInt(y[i]) : 0;
+            if (p != q) return p > q;
+        }
+        return false;
+    }
+
     /** Largura aproximada (metros) do que cabe na foto à distância mínima. Menor é mais macro. */
     static double closestSubjectWidth(float sensorWidthMm, float focalMm, float minFocusDiopters) {
         if (minFocusDiopters <= 0 || focalMm <= 0) return Double.MAX_VALUE;

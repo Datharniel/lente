@@ -34,7 +34,17 @@ final class Settings {
     int ev;
     int wb;
 
-    boolean torch, grid, peaking, loupe, raw;
+    boolean torch, grid, peaking, loupe, raw, level, histogram, zebra;
+
+    static final int PHOTO = 0, CLEAN = 1, STACK = 2;
+    static final String[] MODES = {"Foto", "Limpa", "Pilha"};
+    int mode = PHOTO;
+    /** Limites marcados para a pilha, -1 = por marcar. */
+    float stackA = -1, stackB = -1;
+    static final int MAX_STACK = 15, MAX_MEMORIES = 9;
+
+    /** Conjuntos guardados: {nome, dados}. */
+    final List<String[]> memories = new ArrayList<String[]>();
     int timer;
     /** O zoom está a ser feito pelo sistema, e não por recorte na app. */
     boolean systemZoom = true;
@@ -69,6 +79,7 @@ final class Settings {
         Chip c = chips.get(i);
         boolean wasMacro = chip >= 0 && chip < chips.size() && chips.get(chip).macro;
         chip = i;
+        if (c.lens != lens) stackA = stackB = -1;
         lens = c.lens;
         zoom = c.zoom;
         if (c.macro) {
@@ -79,6 +90,70 @@ final class Settings {
         ev = Math.max(lens.evMin, Math.min(lens.evMax, ev));
         timeNs = Math.max(lens.timeMin, Math.min(lens.timeMax, timeNs));
         iso = Math.max(lens.isoMin, Math.min(lens.isoMax, iso));
+    }
+
+    /** Focos da pilha, do mais próximo para o mais distante; null se a lente tem foco fixo. */
+    float[] stackPositions() {
+        if (lens == null || lens.minFocus <= 0) return null;
+        float step = Math.max(0.002f, lens.depth * 0.7f / lens.minFocus), a = pos(FOCUS), b;
+        if (stackA >= 0) a = stackA;
+        b = stackB >= 0 ? stackB : Math.max(0, a - 9 * step);
+        float near = Math.max(a, b), far = Math.min(a, b);
+        int n = Math.max(3, Math.min(MAX_STACK, (int) Math.ceil((near - far) / step) + 1));
+        float[] p = new float[n];
+        for (int i = 0; i < n; i++) p[i] = near + (far - near) * i / (n - 1);
+        return p;
+    }
+
+    /** Desvio de foco da foto i de uma rajada: 0, +1, -1, +2, -2 passos, em ciclo. */
+    float burstFocus(int i) {
+        if (focusAuto || lens == null || lens.minFocus <= 0) return -1;
+        int[] k = {0, 1, -1, 2, -2};
+        return Optics.clamp(focusPos + k[i % 5] * lens.depth * 0.5f / lens.minFocus, 0, 1);
+    }
+
+    /** Marcar início, marcar fim, limpar. */
+    void markStack() {
+        if (stackA < 0) stackA = pos(FOCUS);
+        else if (stackB < 0) stackB = pos(FOCUS);
+        else stackA = stackB = -1;
+    }
+
+    String save() {
+        Chip c = chips.get(chip);
+        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode;
+    }
+
+    boolean restore(String data) {
+        try {
+            String[] v = data.split(";");
+            int to = -1;
+            for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(v[0])) to = i;
+            if (to < 0) return false;
+            boolean fa = Boolean.parseBoolean(v[1]), ea = Boolean.parseBoolean(v[4]);
+            float fp = Float.parseFloat(v[2]), z = Float.parseFloat(v[3]);
+            long t = Long.parseLong(v[5]);
+            int is = Integer.parseInt(v[6]), e = Integer.parseInt(v[7]), w = Integer.parseInt(v[8]), m = Integer.parseInt(v[9]);
+            select(to);
+            focusAuto = fa || lens.minFocus <= 0; focusPos = Optics.clamp(fp, 0, 1);
+            zoom = Optics.clamp(z, lens.zoomMin, lens.zoomMax);
+            expAuto = ea || !lens.manualExposure;
+            timeNs = Math.max(lens.timeMin, Math.min(lens.timeMax, t));
+            iso = Math.max(lens.isoMin, Math.min(lens.isoMax, is));
+            ev = Math.max(lens.evMin, Math.min(lens.evMax, e));
+            wb = Math.max(0, Math.min(WB_NAMES.length - 1, w));
+            mode = Math.max(0, Math.min(2, m));
+            return true;
+        } catch (RuntimeException e) { return false; }
+    }
+
+    /** Resumo curto de um conjunto guardado. */
+    static String summary(String data) {
+        String[] v = data.split(";");
+        if (v.length < 10) return "";
+        String z = v[0].equals("macro") ? "Macro" : v[0] + "×";
+        return Boolean.parseBoolean(v[4]) ? z + (Boolean.parseBoolean(v[1]) ? " · auto" : " · foco manual")
+                : z + " · " + Optics.timeLabel(Long.parseLong(v[5])) + " · " + v[6];
     }
 
     boolean isMacro() { return chip >= 0 && chip < chips.size() && chips.get(chip).macro; }

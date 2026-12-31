@@ -8,6 +8,8 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
+Versão de teste 1.1.0, com pilha de foco, foto limpa, rajada, memórias, histograma, zebras, nível e atualização automática: [Lente-teste.apk](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk). Usa a internet só para ver no GitHub se há versão nova e descarregá-la.
+
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
@@ -29,11 +31,15 @@ Se alguma lente falhar, carrega sem largar num botão de lente: copia um diagnó
 
 ## Privacidade
 
-A app não tem acesso à internet.
+A versão 1.0.0 não tem acesso à internet. A partir da 1.1.0, a app liga-se apenas ao GitHub, para procurar e descarregar versões novas. As fotos nunca saem do telemóvel.
 
 ## Desenvolvimento
 
 Java e Camera2, sem dependências. Em Ubuntu 24.04, `./test.sh` corre a interface com toques simulados e `./build.sh` compila o APK (os pacotes necessários estão no início do ficheiro).
+
+### Publicar uma versão
+
+`dist/latest.txt` é o que as apps instaladas consultam. Primeiro sai `dist/Lente-teste.apk`; depois de experimentada num telemóvel, passa a `dist/Lente.apk` e só então se muda o `latest.txt`.
 
 ## Licença
 

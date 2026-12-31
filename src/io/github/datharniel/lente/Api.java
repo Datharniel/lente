@@ -25,6 +25,9 @@ final class Api {
     static final CameraCharacteristics.Key<Range<Float>> ZOOM_RANGE =
             (CameraCharacteristics.Key<Range<Float>>) field(CameraCharacteristics.class, "CONTROL_ZOOM_RATIO_RANGE");
 
+    static final CaptureRequest.Key<Boolean> ENABLE_ZSL =
+            (CaptureRequest.Key<Boolean>) field(CaptureRequest.class, "CONTROL_ENABLE_ZSL");
+
     private static Object field(Class<?> c, String name) {
         try { return c.getField(name).get(null); } catch (Throwable t) { return null; }
     }

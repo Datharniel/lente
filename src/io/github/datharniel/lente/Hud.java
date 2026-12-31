@@ -21,10 +21,17 @@ final class Hud extends View {
         void onShutter();
         void onThumb();
         void onDiagnostics();
+        void onBurst(boolean start);
+        void onMemory(int index);
+        void onSaveMemory();
+        void onEditMemory(int index);
         void onTick();
     }
 
-    static final int T_TORCH = 0, T_GRID = 1, T_PEAK = 2, T_LOUPE = 3, T_RAW = 4, T_TIMER = 5;
+    static final int T_TORCH = 0, T_PEAK = 1, T_LOUPE = 2, T_MEMORY = 3, T_MENU = 4, T_GRID = 5, T_LEVEL = 6,
+            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13;
+    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Autoatualizar"};
+    static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2;
     private static final float[] SPACING = {9, 11, 16, 24, 16, 92};
     private static final int WHITE = 0xFFFFFFFF, DIM = 0xFF9AA09C, DARK = 0xFF101411;
 
@@ -35,6 +42,18 @@ final class Hud extends View {
     /** Visor em píxeis. */
     final RectF view = new RectF();
     Bitmap thumb, peakBitmap;
+    /** Painel aberto por cima do visor. */
+    int sheet = NONE;
+    /** Versão nova disponível, ou null. */
+    String update;
+    boolean autoUpdate;
+    float[] histogram;
+    /** Inclinação em graus (0 = direito) e, com o telemóvel deitado, desvio do plano. */
+    float roll, flatX, flatY;
+    boolean flat;
+    /** Progresso da captura (à volta do obturador) e da junção (à volta da miniatura), -1 = nada. */
+    float shotProgress = -1, joinProgress = -1;
+    int burst;
     int countdown;
     boolean busy;
     String message;
@@ -121,7 +140,7 @@ final class Hud extends View {
         int w = getWidth(), h = getHeight();
         if (Math.abs(targetAngle - angle) > 0.5f) { angle += (targetAngle - angle) * 0.25f; again = true; } else angle = targetAngle;
 
-        if (peakBitmap != null && s.peaking && blackout == 0) {
+        if (peakBitmap != null && (s.peaking || s.zebra) && blackout == 0) {
             float k = s.appCrop() * (s.loupe ? Settings.LOUPE : 1);
             c.save();
             c.clipRect(view);
@@ -138,6 +157,8 @@ final class Hud extends View {
             if (blackout < 1) { blackout = Math.max(0, blackout - 0.09f); again = true; }
         }
         if (s.grid) drawGrid(c);
+        if (s.level) drawLevel(c);
+        if (s.histogram && histogram != null) drawHistogram(c);
         if (flash > 0) {
             fill((int) (flash * 200) << 24);
             c.drawRect(view.left, view.top, view.right, view.bottom, p);
@@ -157,6 +178,8 @@ final class Hud extends View {
         drawTabs(c);
         drawShutterRow(c);
 
+        if (sheet != NONE) drawSheet(c);
+        if (burst > 0) pill(c, burst == 1 ? "1 foto" : burst + " fotos", view.centerX(), view.top + 34 * d, 14);
         if (countdown > 0) {
             p.setTextAlign(Paint.Align.CENTER);
             text(c, String.valueOf(countdown), view.centerX(), view.centerY(), 96, WHITE, medium, true);
@@ -164,7 +187,7 @@ final class Hud extends View {
         if (message != null) {
             pill(c, message, view.centerX(), view.centerY(), 15);
         } else if (t < toastUntil && toast != null) {
-            pill(c, toast, view.centerX(), view.top + 34 * d, 14);
+            pill(c, toast, view.centerX(), sheet == NONE ? view.top + 34 * d : view.bottom - 90 * d, 14);
             again = true;
         }
         if (again) postInvalidateOnAnimation();
@@ -216,7 +239,7 @@ final class Hud extends View {
     private float barX(int i) { return getWidth() * (i + 0.5f) / 5f; }
 
     private void drawBar(Canvas c) {
-        boolean[] on = {s.torch, s.grid, s.peaking, s.loupe, s.raw};
+        boolean[] on = {s.torch, s.peaking, s.loupe, sheet == SHEET_MEMORY, sheet == SHEET_MENU};
         for (int i = 0; i < 5; i++) {
             float x = barX(i);
             if (on[i]) {
@@ -228,6 +251,104 @@ final class Hud extends View {
             c.rotate(angle, x, barY);
             icon(c, i, x, barY, on[i] ? DARK : WHITE);
             c.restore();
+            if (i == T_MENU && update != null) { fill(0xFFFF5C39); c.drawCircle(x + 13 * d, barY - 11 * d, 4 * d, p); }
+        }
+    }
+
+    // ---- painéis ----
+
+    private int tiles() {
+        return sheet == SHEET_MENU ? MENU.length : s.memories.size() + (s.memories.size() < Settings.MAX_MEMORIES ? 1 : 0);
+    }
+
+    private void tile(int i, RectF o) {
+        float w = (getWidth() - 56 * d) / 3, h = 74 * d, x = 20 * d + (i % 3) * (w + 8 * d), y = view.top + 18 * d + (i / 3) * (h + 8 * d);
+        o.set(x, y, x + w, y + h);
+    }
+
+    private void drawSheet(Canvas c) {
+        int n = tiles();
+        tile(n - 1, r);
+        r.set(12 * d, view.top + 10 * d, getWidth() - 12 * d, r.bottom + 8 * d);
+        fill(0xF2161B18);
+        c.drawRoundRect(r, 24 * d, 24 * d, p);
+        p.setTextAlign(Paint.Align.CENTER);
+        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, update != null || autoUpdate};
+        for (int i = 0; i < n; i++) {
+            tile(i, r);
+            float x = r.centerX(), y = r.centerY(), w = r.width() - 12 * d;
+            if (sheet == SHEET_MENU) {
+                fill(on[i] ? accent : 0xFF2A302C);
+                c.drawRoundRect(r, 18 * d, 18 * d, p);
+                int col = on[i] ? DARK : WHITE;
+                icon(c, T_GRID + i, x, y - 11 * d, col);
+                p.setTextAlign(Paint.Align.CENTER);
+                String l = i == 5 && s.timer > 0 ? "Tempo " + s.timer + " s" : i == 6 && update != null ? "Instalar " + update : MENU[i];
+                text(c, l, x, y + 20 * d, 12.5f, col, medium, false);
+            } else if (i < s.memories.size()) {
+                fill(0xFF2A302C);
+                c.drawRoundRect(r, 18 * d, 18 * d, p);
+                text(c, fit(s.memories.get(i)[0], 15, w), x, y - 10 * d, 15, WHITE, medium, false);
+                text(c, fit(Settings.summary(s.memories.get(i)[1]), 11, w), x, y + 13 * d, 11, 0xFFB4BBB6, regular, false);
+            } else {
+                stroke(0xFF5B625D, 1.4f);
+                c.drawRoundRect(r, 18 * d, 18 * d, p);
+                c.drawLine(x - 7 * d, y - 11 * d, x + 7 * d, y - 11 * d, p);
+                c.drawLine(x, y - 18 * d, x, y - 4 * d, p);
+                text(c, "Guardar atual", x, y + 17 * d, 12.5f, WHITE, medium, false);
+            }
+        }
+    }
+
+    private String fit(String t, float sp, float w) {
+        p.setTypeface(medium); p.setTextSize(sp * d);
+        if (p.measureText(t) <= w) return t;
+        while (t.length() > 1 && p.measureText(t + "…") > w) t = t.substring(0, t.length() - 1);
+        return t.trim() + "…";
+    }
+
+    private int tileAt(float x, float y) {
+        for (int i = 0; i < tiles(); i++) { tile(i, r); if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i; }
+        return -1;
+    }
+
+    // ---- ajudas no visor ----
+
+    private void drawLevel(Canvas c) {
+        float x = view.centerX(), y = view.centerY();
+        if (flat) {
+            boolean ok = flatX * flatX + flatY * flatY < 0.0004f;
+            stroke(ok ? accent : 0xB3FFFFFF, 1.8f);
+            c.drawCircle(x, y, 16 * d, p);
+            c.drawCircle(x + Optics.clamp(flatX * 260, -90, 90) * d, y - Optics.clamp(flatY * 260, -90, 90) * d, 11 * d, p);
+            return;
+        }
+        float near = Math.round(roll / 90) * 90;
+        boolean ok = Math.abs(roll - near) < 0.8f;
+        c.save();
+        c.rotate(near, x, y);
+        stroke(ok ? accent : 0x99FFFFFF, 1.8f);
+        c.drawLine(x - 92 * d, y, x - 70 * d, y, p);
+        c.drawLine(x + 70 * d, y, x + 92 * d, y, p);
+        c.restore();
+        c.save();
+        c.rotate(ok ? near : roll, x, y);
+        stroke(ok ? accent : WHITE, 1.8f);
+        c.drawLine(x - 62 * d, y, x + 62 * d, y, p);
+        c.restore();
+    }
+
+    private void drawHistogram(Canvas c) {
+        float w = 116 * d, h = 52 * d, x = view.right - w - 14 * d, y = view.top + 14 * d;
+        fill(0x99101411);
+        r.set(x, y, x + w, y + h);
+        c.drawRoundRect(r, 12 * d, 12 * d, p);
+        int n = histogram.length;
+        float bw = (w - 16 * d) / n, base = y + h - 7 * d, top = h - 14 * d;
+        for (int i = 0; i < n; i++) {
+            boolean edge = (i == 0 || i == n - 1) && histogram[i] > 0.25f;
+            fill(edge ? 0xFFFF5C39 : 0xE6FFFFFF);
+            c.drawRect(x + 8 * d + i * bw, base - Math.max(0.6f * d, histogram[i] * top), x + 8 * d + (i + 0.82f) * bw, base, p);
         }
     }
 
@@ -268,7 +389,56 @@ final class Hud extends View {
                 break;
             case T_RAW:
                 p.setTextAlign(Paint.Align.CENTER);
-                text(c, "RAW", x, y, 13, color, medium, false);
+                text(c, "RAW", x, y, 14, color, medium, false);
+                break;
+            case T_MEMORY:
+                tmp.reset();
+                tmp.moveTo(x - 6.5f * u, y - 9 * u); tmp.lineTo(x + 6.5f * u, y - 9 * u); tmp.lineTo(x + 6.5f * u, y + 9 * u);
+                tmp.lineTo(x, y + 4 * u); tmp.lineTo(x - 6.5f * u, y + 9 * u); tmp.close();
+                c.drawPath(tmp, p);
+                break;
+            case T_MENU:
+                for (int i = -1; i <= 1; i++) {
+                    float k = i == 0 ? 4 * u : -4 * u;
+                    c.drawLine(x - 9 * u, y + i * 6.5f * u, x + 9 * u, y + i * 6.5f * u, p);
+                    c.drawCircle(x + k, y + i * 6.5f * u, 1.6f * u, p);
+                }
+                break;
+            case T_LEVEL:
+                c.drawLine(x - 11 * u, y, x - 6 * u, y, p);
+                c.drawLine(x + 6 * u, y, x + 11 * u, y, p);
+                c.drawCircle(x, y, 5.5f * u, p);
+                break;
+            case T_HISTOGRAM: {
+                float[] b = {4, 9, 15, 11, 6};
+                stroke(color, 2.6f);
+                for (int i = 0; i < 5; i++) c.drawLine(x + (i - 2) * 4.4f * u, y + 8 * u, x + (i - 2) * 4.4f * u, y + (8 - b[i]) * u, p);
+                break;
+            }
+            case T_ZEBRA:
+                for (int i = -1; i <= 1; i++) c.drawLine(x + (i * 6 - 4) * u, y + 8 * u, x + (i * 6 + 4) * u, y - 8 * u, p);
+                break;
+            case T_UPDATE:
+                c.drawLine(x, y - 9 * u, x, y + 4 * u, p);
+                c.drawLine(x - 5 * u, y - 1 * u, x, y + 4 * u, p);
+                c.drawLine(x + 5 * u, y - 1 * u, x, y + 4 * u, p);
+                c.drawLine(x - 8 * u, y + 9 * u, x + 8 * u, y + 9 * u, p);
+                break;
+            case T_MODE:
+                if (s.mode == Settings.PHOTO) {
+                    r.set(x - 9 * u, y - 7 * u, x + 9 * u, y + 7 * u);
+                    c.drawRoundRect(r, 3 * u, 3 * u, p);
+                } else if (s.mode == Settings.CLEAN) {
+                    r.set(x - 9 * u, y - 4 * u, x + 4 * u, y + 7 * u);
+                    c.drawRoundRect(r, 2.5f * u, 2.5f * u, p);
+                    c.drawLine(x - 4 * u, y - 7.5f * u, x + 6 * u, y - 7.5f * u, p);
+                    c.drawLine(x + 7.8f * u, y - 5.5f * u, x + 7.8f * u, y + 3 * u, p);
+                } else for (int i = -1; i <= 1; i++) {
+                    tmp.reset();
+                    tmp.moveTo(x - 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f - 4.5f) * u);
+                    tmp.lineTo(x + 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f + 4.5f) * u); tmp.close();
+                    c.drawPath(tmp, p);
+                }
                 break;
             default:
                 c.drawCircle(x, y + 1 * u, 9 * u, p);
@@ -330,6 +500,13 @@ final class Hud extends View {
                 text(c, label, r.centerX(), r.centerY(), 13, auto ? DARK : WHITE, medium, false);
             }
         }
+        boolean marks = markVisible();
+        if (marks) {
+            r.set(w - 120 * d, valueY - 15 * d, w - 16 * d, valueY + 15 * d);
+            stroke(0xFF5B625D, 1.2f);
+            c.drawRoundRect(r, 15 * d, 15 * d, p);
+            text(c, s.stackA < 0 ? "Marcar início" : s.stackB < 0 ? "Marcar fim" : "Limpar", r.centerX(), r.centerY(), 13, WHITE, medium, false);
+        }
         if (!en) return;
         int steps = s.steps(tab);
         float gap = SPACING[tab] * d, pos = s.pos(tab) * steps;
@@ -344,8 +521,17 @@ final class Hud extends View {
             c.drawLine(x, rulerY + (major ? 0 : 4) * d, x, rulerY + 14 * d, p);
             if (major) text(c, s.labelAt(tab, i / (float) steps), x, rulerY + 27 * d, 11.5f, (a << 24) | 0xB4BBB6, regular, false);
         }
+        if (marks && s.stackA >= 0) {
+            float a = cx + (s.stackA * steps - pos) * gap, b = s.stackB >= 0 ? cx + (s.stackB * steps - pos) * gap : cx;
+            stroke(accent, 3);
+            c.drawLine(Optics.clamp(Math.min(a, b), 0, w), rulerY - 6 * d, Optics.clamp(Math.max(a, b), 0, w), rulerY - 6 * d, p);
+        }
         stroke(accent, 3);
         c.drawLine(cx, rulerY - 5 * d, cx, rulerY + 15 * d, p);
+    }
+
+    private boolean markVisible() {
+        return s.mode == Settings.STACK && s.tab == Settings.FOCUS && s.lens != null && s.lens.minFocus > 0;
     }
 
     private float tabX(int i) { return 12 * d + (getWidth() - 24 * d) * (i + 0.5f) / Settings.TABS.length; }
@@ -366,7 +552,7 @@ final class Hud extends View {
     }
 
     private float thumbX() { return getWidth() * 0.17f; }
-    private float timerX() { return getWidth() * 0.83f; }
+    private float modeX() { return getWidth() * 0.83f; }
 
     private void drawShutterRow(Canvas c) {
         float cx = getWidth() / 2f, y = shutterY;
@@ -374,6 +560,12 @@ final class Hud extends View {
         c.drawCircle(cx, y, 36 * d, p);
         fill(busy ? 0xFF8A908C : WHITE);
         c.drawCircle(cx, y, (pressed == Z_SHUTTER ? 26 : 29.5f) * d, p);
+        if (s.timer > 0) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", cx, y, 15, DARK, medium, true); }
+        if (shotProgress >= 0) {
+            stroke(accent, 5);
+            r.set(cx - 36 * d, y - 36 * d, cx + 36 * d, y + 36 * d);
+            c.drawArc(r, -90, 360 * shotProgress, false, p);
+        }
 
         float tx = thumbX(), rad = 23 * d;
         if (thumb != null) {
@@ -389,22 +581,36 @@ final class Hud extends View {
             c.restore();
         } else { fill(0xFF1C211E); c.drawCircle(tx, y, rad, p); }
 
-        float rx = timerX();
-        fill(s.timer > 0 ? accent : 0xFF1C211E);
-        c.drawCircle(rx, y, rad, p);
-        if (s.timer > 0) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", rx, y, 14, DARK, medium, true); }
-        else { c.save(); c.rotate(angle, rx, y); icon(c, T_TIMER, rx, y, WHITE); c.restore(); }
+        if (joinProgress >= 0) {
+            stroke(accent, 3);
+            r.set(tx - rad - 4 * d, y - rad - 4 * d, tx + rad + 4 * d, y + rad + 4 * d);
+            c.drawArc(r, -90, 360 * joinProgress, false, p);
+        }
+
+        float rx = modeX();
+        fill(s.mode != Settings.PHOTO ? accent : 0xFF1C211E);
+        c.drawCircle(rx, y - 7 * d, rad, p);
+        c.save(); c.rotate(angle, rx, y - 7 * d); icon(c, T_MODE, rx, y - 7 * d, s.mode != Settings.PHOTO ? DARK : WHITE); c.restore();
+        p.setTextAlign(Paint.Align.CENTER);
+        text(c, Settings.MODES[s.mode], rx, y + 27 * d, 12, s.mode != Settings.PHOTO ? accent : 0xFFB4BBB6, medium, false);
     }
 
     // ---- toques ----
 
-    private static final int Z_NONE = 0, Z_DIAL = 1, Z_VIEW = 2, Z_SHUTTER = 3, Z_OTHER = 4;
+    private static final int Z_NONE = 0, Z_DIAL = 1, Z_VIEW = 2, Z_SHUTTER = 3, Z_OTHER = 4, Z_SHEET = 5;
+    private boolean bursting;
+    private int held;
     private int pressed;
     private float downX, downY, lastX, pinch, dragPos;
     private boolean moved, pinched;
     private int lastTick;
     private final Runnable longPress = new Runnable() {
-        @Override public void run() { if (!moved && pressed == Z_OTHER) { pressed = Z_NONE; host.onDiagnostics(); } }
+        @Override public void run() {
+            if (moved) return;
+            if (pressed == Z_SHUTTER) { bursting = true; host.onBurst(true); }
+            else if (pressed == Z_SHEET) { pressed = Z_NONE; host.onEditMemory(held); }
+            else if (pressed == Z_OTHER) { pressed = Z_NONE; host.onDiagnostics(); }
+        }
     };
 
     private boolean near(float x, float y, float cx, float cy, float rad) {
@@ -414,13 +620,16 @@ final class Hud extends View {
     private int zone(float x, float y) {
         if (near(x, y, getWidth() / 2f, shutterY, 44)) return Z_SHUTTER;
         if (near(x, y, getWidth() / 2f, barY, 9999) && Math.abs(y - barY) < 25 * d) return Z_OTHER;
+        if (sheet != NONE && y > view.top && y < view.bottom) return Z_SHEET;
         if (chipAt(x, y) >= 0) return Z_OTHER;
         if (y > view.top && y < view.bottom) return Z_VIEW;
-        if (y > valueY - 24 * d && y < tabsY - 18 * d && !autoHit(x, y)) return Z_DIAL;
+        if (y > valueY - 24 * d && y < tabsY - 18 * d && !autoHit(x, y) && !markHit(x, y)) return Z_DIAL;
         return Z_OTHER;
     }
 
     private boolean autoHit(float x, float y) { return x < 88 * d && Math.abs(y - valueY) < 22 * d; }
+
+    private boolean markHit(float x, float y) { return markVisible() && x > getWidth() - 126 * d && Math.abs(y - valueY) < 22 * d; }
 
     private int chipAt(float x, float y) {
         if (Math.abs(y - chipsY) > 28 * d) return -1;
@@ -435,7 +644,10 @@ final class Hud extends View {
                 downX = lastX = x; downY = y; moved = pinched = false;
                 pressed = zone(x, y);
                 if (pressed == Z_DIAL && s.lens != null) { dragPos = s.pos(s.tab); lastTick = tick(); }
-                if (chipAt(x, y) >= 0) postDelayed(longPress, 900);
+                bursting = false;
+                if (pressed == Z_SHUTTER && s.mode == Settings.PHOTO && countdown == 0) postDelayed(longPress, 380);
+                else if (pressed == Z_SHEET && sheet == SHEET_MEMORY) { held = tileAt(x, y); if (held >= 0 && held < s.memories.size()) postDelayed(longPress, 600); }
+                else if (pressed == Z_OTHER && chipAt(x, y) >= 0) postDelayed(longPress, 900);
                 invalidate();
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -461,13 +673,16 @@ final class Hud extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                removeCallbacks(longPress); pressed = Z_NONE; invalidate();
+                removeCallbacks(longPress); pressed = Z_NONE;
+                if (bursting) { bursting = false; host.onBurst(false); }
+                invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
                 removeCallbacks(longPress);
                 int z = pressed;
                 pressed = Z_NONE;
-                if (!moved && !pinched && z != Z_NONE) tap(z, x, y);
+                if (bursting) { bursting = false; host.onBurst(false); }
+                else if (!moved && !pinched && z != Z_NONE) tap(z, x, y);
                 invalidate();
                 return true;
             default: return true;
@@ -483,6 +698,14 @@ final class Hud extends View {
 
     private void tap(int z, float x, float y) {
         if (z == Z_SHUTTER) { host.onShutter(); return; }
+        if (z == Z_SHEET) {
+            int i = tileAt(x, y);
+            if (i < 0) sheet = NONE;
+            else if (sheet == SHEET_MENU) host.onToggle(T_GRID + i);
+            else if (i < s.memories.size()) { sheet = NONE; host.onMemory(i); }
+            else { sheet = NONE; host.onSaveMemory(); }
+            return;
+        }
         if (z == Z_VIEW) {
             float k = s.appCrop() * (s.loupe ? Settings.LOUPE : 1);
             float u = 0.5f + ((x - view.left) / view.width() - 0.5f) / k;
@@ -495,7 +718,13 @@ final class Hud extends View {
         if (z == Z_DIAL) return;
         int chip = chipAt(x, y);
         if (chip >= 0) { host.onChip(chip); return; }
-        if (Math.abs(y - barY) < 25 * d) { host.onToggle(Math.max(0, Math.min(4, (int) (x / (getWidth() / 5f))))); return; }
+        if (Math.abs(y - barY) < 25 * d) {
+            int i = Math.max(0, Math.min(4, (int) (x / (getWidth() / 5f))));
+            int open = i == T_MENU ? SHEET_MENU : i == T_MEMORY ? SHEET_MEMORY : NONE;
+            if (open == NONE) host.onToggle(i); else { sheet = sheet == open ? NONE : open; host.onTick(); }
+            return;
+        }
+        if (markHit(x, y)) { s.markStack(); host.onToggle(T_MARK); return; }
         if (autoHit(x, y)) { s.toggleAuto(s.tab); host.onTick(); host.onSettings(); return; }
         if (Math.abs(y - tabsY) < 20 * d) {
             int i = (int) ((x - 12 * d) / ((getWidth() - 24 * d) / Settings.TABS.length));
@@ -504,6 +733,6 @@ final class Hud extends View {
             return;
         }
         if (near(x, y, thumbX(), shutterY, 32)) host.onThumb();
-        else if (near(x, y, timerX(), shutterY, 32)) host.onToggle(T_TIMER);
+        else if (near(x, y, modeX(), shutterY, 36)) host.onToggle(T_MODE);
     }
 }

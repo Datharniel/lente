@@ -2,14 +2,20 @@ package io.github.datharniel.lente;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureResult;
 import android.media.Image;
@@ -24,13 +30,15 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MainActivity extends Activity implements Hud.Host, Cam.Listener, TextureView.SurfaceTextureListener {
+public final class MainActivity extends Activity implements Hud.Host, Cam.Listener,
+        TextureView.SurfaceTextureListener, SensorEventListener {
 
     private final Settings s = new Settings();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -44,6 +52,11 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private Uri last;
     private boolean rawSaving, resumed, asked, peakBusy, peakingBeforeMacro;
     private int countdown;
+    private SensorManager sensors;
+    private Sensor gravity;
+    private boolean joining;
+    private double bestSharpness;
+    private int bestFrame;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -53,6 +66,14 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         s.grid = p.getBoolean("grid", false);
         s.peaking = p.getBoolean("peaking", false);
         s.raw = p.getBoolean("raw", false);
+        s.level = p.getBoolean("level", false);
+        s.histogram = p.getBoolean("histogram", false);
+        s.zebra = p.getBoolean("zebra", false);
+        for (int i = 0; i < Settings.MAX_MEMORIES && p.contains("mem" + i); i++)
+            s.memories.add(new String[]{p.getString("memName" + i, "?"), p.getString("mem" + i, "")});
+        sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (gravity == null) gravity = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
 
         FrameLayout root = new FrameLayout(this);
         texture = new TextureView(this);
@@ -108,18 +129,24 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         else if (!asked) { asked = true; requestPermissions(new String[]{Manifest.permission.CAMERA}, 1); }
         else needPermission();
         main.post(peakLoop);
+        listenLevel();
+        checkUpdate();
     }
 
     @Override protected void onPause() {
         resumed = false;
         orientation.disable();
         main.removeCallbacks(peakLoop);
+        sensors.unregisterListener(this);
+        hud.burst = 0;
+        hud.shotProgress = -1;
         stopCountdown();
         hud.busy = false;
         s.torch = false;
         cam.stop();
         SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
-        e.putBoolean("grid", s.grid).putBoolean("raw", s.raw)
+        e.putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
+                .putBoolean("histogram", s.histogram).putBoolean("zebra", s.zebra)
                 .putBoolean("peaking", s.isMacro() ? peakingBeforeMacro : s.peaking).apply();
         super.onPause();
     }
@@ -164,17 +191,20 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         @Override public void run() {
             if (!resumed) return;
             main.postDelayed(this, 90);
-            if (!s.peaking || peakBusy || !texture.isAvailable() || texture.getWidth() < 10) return;
+            if (!(s.peaking || s.zebra || s.histogram) || peakBusy || !texture.isAvailable() || texture.getWidth() < 10) return;
             if (small == null) small = Bitmap.createBitmap(360, 480, Bitmap.Config.ARGB_8888);
             texture.getBitmap(small);
             peakBusy = true;
             final int[] px = new int[360 * 480];
             small.getPixels(px, 0, 360, 0, 0, 360, 480);
+            final boolean peaking = s.peaking, zebra = s.zebra, histogram = s.histogram;
             peaker.execute(new Runnable() { @Override public void run() {
                 int[] o = new int[px.length];
-                Peaking.run(px, 360, 480, 0xFFFF5C39, o);
-                final Bitmap b = Bitmap.createBitmap(o, 360, 480, Bitmap.Config.ARGB_8888);
-                main.post(new Runnable() { @Override public void run() { peakBusy = false; hud.peakBitmap = b; hud.invalidate(); } });
+                if (peaking) Peaking.run(px, 360, 480, 0xFFFF5C39, o);
+                if (zebra) Analysis.zebra(px, 360, o);
+                final float[] h = histogram ? Analysis.histogram(px) : null;
+                final Bitmap b = peaking || zebra ? Bitmap.createBitmap(o, 360, 480, Bitmap.Config.ARGB_8888) : null;
+                main.post(new Runnable() { @Override public void run() { peakBusy = false; hud.peakBitmap = b; hud.histogram = h; hud.invalidate(); } });
             } });
         }
     };
@@ -187,6 +217,10 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         Lens before = s.lens;
         boolean was = s.isMacro();
         s.select(i);
+        changed(before, was);
+    }
+
+    private void changed(Lens before, boolean was) {
         if (s.isMacro() && !was) { peakingBeforeMacro = s.peaking; s.peaking = true; hud.showToast("Macro: aproxima até os contornos acenderem"); }
         else if (!s.isMacro() && was) s.peaking = peakingBeforeMacro;
         cam.cancelFocus();
@@ -204,6 +238,23 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             case Hud.T_GRID: s.grid = !s.grid; hud.showToast(s.grid ? "Grelha ligada" : "Grelha desligada"); break;
             case Hud.T_PEAK: s.peaking = !s.peaking; peakingBeforeMacro = s.peaking; hud.showToast(s.peaking ? "Contornos de foco ligados" : "Contornos de foco desligados"); break;
             case Hud.T_LOUPE: s.loupe = !s.loupe; scaleView(); hud.showToast(s.loupe ? "Lupa ligada (só no visor)" : "Lupa desligada"); break;
+            case Hud.T_LEVEL: s.level = !s.level; listenLevel(); break;
+            case Hud.T_HISTOGRAM: s.histogram = !s.histogram; break;
+            case Hud.T_ZEBRA: s.zebra = !s.zebra; if (s.zebra) hud.showToast("As riscas marcam zonas queimadas"); break;
+            case Hud.T_UPDATE:
+                onUpdateTile();
+                break;
+            case Hud.T_MARK:
+                hud.showToast(s.stackA < 0 ? "Marcas limpas" : s.stackB < 0 ? "Agora foca o ponto mais distante" : s.stackPositions().length + " fotos entre as marcas");
+                break;
+            case Hud.T_MODE:
+                stopCountdown();
+                s.mode = (s.mode + 1) % 3;
+                if (s.mode == Settings.STACK) {
+                    if (s.lens != null && s.lens.minFocus <= 0) hud.showToast("Esta lente tem foco fixo: a pilha não funciona");
+                    else { s.tab = Settings.FOCUS; hud.showToast("Foca o ponto mais próximo e marca o início"); }
+                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias fotos para tirar o grão" : "Foto normal. Prende o botão para rajada");
+                break;
             case Hud.T_RAW:
                 if (s.lens != null && !s.lens.raw && !s.raw) { hud.showToast("Esta lente não dá RAW"); break; }
                 s.raw = !s.raw; hud.switching(true); cam.configure();
@@ -249,11 +300,272 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private void stopCountdown() { main.removeCallbacks(count); countdown = 0; hud.countdown = 0; hud.invalidate(); }
 
     private void shoot() {
+        if (s.mode != Settings.PHOTO) {
+            if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
+            boolean stack = s.mode == Settings.STACK;
+            if (stack && s.stackPositions() == null) { hud.showToast("Esta lente tem foco fixo: a pilha não funciona"); return; }
+            if (cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast("Segura firme"); hud.invalidate(); }
+            return;
+        }
         if (cam.capture()) {
             hud.busy = true;
             hud.shot();
             hud.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         }
+    }
+
+    @Override public void onBurst(boolean start) {
+        if (!start) { cam.stopBurst(); return; }
+        if (hud.busy || hud.burst > 0 || s.timer > 0 || !cam.sequence(Cam.BURST)) return;
+        hud.busy = true;
+        bestSharpness = -1;
+        bestFrame = 0;
+        hud.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+    }
+
+    @Override public void onFrame(int type, final int i, int total, final byte[] data, final float crop, final String name) {
+        onTick();
+        if (type != Cam.BURST) { hud.shotProgress = (i + 1f) / total; hud.invalidate(); return; }
+        hud.burst = i + 1;
+        hud.invalidate();
+        saver.execute(new Runnable() { @Override public void run() {
+            try {
+                final Uri u = Saver.jpeg(getApplicationContext(), data, crop, name + (i < 9 ? "_0" : "_") + (i + 1));
+                final double sharp = BitmapImg.sharpness(data);
+                final Bitmap t = Saver.thumb(data);
+                main.post(new Runnable() { @Override public void run() {
+                    if (sharp > bestSharpness) { bestSharpness = sharp; bestFrame = i + 1; last = u; hud.thumb = t; hud.invalidate(); }
+                } });
+            } catch (Throwable e) { failed(e); }
+        } });
+    }
+
+    @Override public void onSequence(final int type, final List<byte[]> frames, final float crop, final String name) {
+        hud.shotProgress = -1;
+        if (type == Cam.BURST) {
+            // Depois de tudo gravado, a miniatura abre a mais nítida.
+            saver.execute(new Runnable() { @Override public void run() { main.post(new Runnable() { @Override public void run() {
+                hud.burst = 0;
+                hud.showToast(bestFrame == 0 ? "A rajada falhou" : "A mais nítida é a " + bestFrame + ", está na miniatura");
+            } }); } });
+            return;
+        }
+        if (frames.isEmpty()) { hud.showToast("Não consegui tirar as fotos"); return; }
+        joining = true;
+        hud.joinProgress = 0;
+        final Context app = getApplicationContext();
+        saver.execute(new Runnable() { @Override public void run() {
+            Uri u = null;
+            Bitmap t = null;
+            boolean whole = false;
+            try {
+                if (frames.size() > 1) {
+                    Fusion.Source src = BitmapImg.source(frames, new BitmapImg.Progress() { @Override public void at(final float p) {
+                        main.post(new Runnable() { @Override public void run() { if (joining) { hud.joinProgress = p; hud.invalidate(); } } });
+                    } });
+                    BitmapImg out = (BitmapImg) (type == Cam.MERGE ? Fusion.average(src) : Fusion.stack(src));
+                    u = Saver.merged(app, out.b, frames.get(0), crop, name + (type == Cam.MERGE ? "_LIMPA" : "_PILHA"));
+                    whole = true;
+                }
+            } catch (final Throwable e) { logLater("juntar: " + e); }
+            try {
+                // Se a junção falhar, não se perde o momento: grava-se a primeira.
+                if (u == null) u = Saver.jpeg(app, frames.get(0), crop, name);
+                t = Saver.thumb(frames.get(0));
+            } catch (Throwable e) { failed(e); }
+            final Uri uri = u; final Bitmap thumb = t; final boolean ok = whole; final int n = frames.size();
+            main.post(new Runnable() { @Override public void run() {
+                joining = false;
+                hud.joinProgress = -1;
+                if (uri != null) { last = uri; hud.thumb = thumb; hud.showToast(ok ? n + " fotos juntas numa" : "Não consegui juntar, gravei a primeira"); }
+                hud.invalidate();
+            } });
+        } });
+    }
+
+    private void logLater(final String t) { main.post(new Runnable() { @Override public void run() { cam.log.append(t).append('\n'); } }); }
+
+    // ---- memórias ----
+
+    @Override public void onMemory(int i) {
+        if (hud.busy || lenses.isEmpty()) return;
+        Lens before = s.lens;
+        boolean was = s.isMacro();
+        if (!s.restore(s.memories.get(i)[1])) { hud.showToast("Esta memória é de outra lente"); return; }
+        onTick();
+        changed(before, was);
+        hud.showToast(s.memories.get(i)[0]);
+    }
+
+    @Override public void onSaveMemory() { if (s.lens != null) nameMemory(-1, s.save()); }
+
+    @Override public void onEditMemory(final int i) {
+        new AlertDialog.Builder(this).setTitle(s.memories.get(i)[0])
+                .setItems(new String[]{"Mudar o nome", "Substituir pelo atual", "Apagar"}, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) nameMemory(i, s.memories.get(i)[1]);
+                        else {
+                            if (which == 1) s.memories.get(i)[1] = s.save(); else s.memories.remove(i);
+                            storeMemories();
+                        }
+                    }
+                }).show();
+    }
+
+    private void nameMemory(final int i, final String data) {
+        final EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setHint("Flores, lua, concerto…");
+        if (i >= 0) { e.setText(s.memories.get(i)[0]); e.selectAll(); }
+        FrameLayout box = new FrameLayout(this);
+        int m = (int) (20 * getResources().getDisplayMetrics().density);
+        box.setPadding(m, m / 2, m, 0);
+        box.addView(e);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("Nome da memória").setView(box).setNegativeButton("Cancelar", null)
+                .setPositiveButton("Guardar", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface di, int w) {
+                        String n = e.getText().toString().trim();
+                        if (n.isEmpty()) n = "Memória " + (s.memories.size() + (i < 0 ? 1 : 0));
+                        if (i >= 0) s.memories.get(i)[0] = n; else s.memories.add(new String[]{n, data});
+                        storeMemories();
+                        hud.showToast("Guardada: " + n);
+                    }
+                }).create();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        d.show();
+        e.requestFocus();
+    }
+
+    private void storeMemories() {
+        SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
+        for (int i = 0; i < Settings.MAX_MEMORIES; i++) {
+            if (i < s.memories.size()) e.putString("memName" + i, s.memories.get(i)[0]).putString("mem" + i, s.memories.get(i)[1]);
+            else e.remove("memName" + i).remove("mem" + i);
+        }
+        e.apply();
+        hud.invalidate();
+    }
+
+    // ---- nível ----
+
+    private void listenLevel() {
+        sensors.unregisterListener(this);
+        if (s.level && gravity != null && resumed) sensors.registerListener(this, gravity, SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private final float[] g = new float[3];
+    @Override public void onAccuracyChanged(Sensor sensor, int a) {}
+    @Override public void onSensorChanged(SensorEvent e) {
+        for (int i = 0; i < 3; i++) g[i] += (e.values[i] - g[i]) * 0.35f;
+        hud.flat = Math.abs(g[2]) > (hud.flat ? 8.2f : 8.8f);
+        hud.flatX = g[0] / 9.81f;
+        hud.flatY = g[1] / 9.81f;
+        hud.roll = (float) Math.toDegrees(Math.atan2(g[0], g[1]));
+        hud.invalidate();
+    }
+
+    // ---- versão nova ----
+
+    /** A atividade visível, ou null. */
+    static MainActivity current;
+    private java.io.File ready;
+    private boolean updating, wantsUpdate;
+
+    private void checkUpdate() {
+        final SharedPreferences p = getPreferences(MODE_PRIVATE);
+        hud.autoUpdate = p.getBoolean("autoUpdate", true) && Updates.allowed(this);
+        showUpdate(p.getString("latest", null));
+        if (wantsUpdate) {   // volta das definições, onde se autoriza a instalação
+            wantsUpdate = false;
+            if (hud.autoUpdate) { if (hud.update != null) updateNow(); else hud.showToast("A Lente passa a atualizar-se sozinha"); }
+            return;
+        }
+        if (Math.abs(System.currentTimeMillis() - p.getLong("latestAt", 0)) < 6 * 3600000L) { prepareUpdate(false); return; }
+        new Thread("versao") { @Override public void run() {
+            try {
+                final String v = Updates.latest();
+                p.edit().putLong("latestAt", System.currentTimeMillis()).putString("latest", v).apply();
+                main.post(new Runnable() { @Override public void run() { showUpdate(v); prepareUpdate(false); } });
+            } catch (Throwable e) { /* sem rede: tenta-se da próxima */ }
+        } }.start();
+    }
+
+    private void showUpdate(String v) {
+        hud.update = v != null && Optics.newer(v, Updates.version(this)) ? v : null;
+        hud.invalidate();
+    }
+
+    /** No automático só descarrega; instala-se quando a pessoa sair da app (onStop). */
+    private void prepareUpdate(final boolean now) {
+        if (hud.update == null || updating || !(now || hud.autoUpdate)) return;
+        updating = true;
+        final Context app = getApplicationContext();
+        new Thread("atualizar") { @Override public void run() {
+            java.io.File f = null;
+            String error = null;
+            try { f = Updates.download(app); } catch (Throwable e) { error = String.valueOf(e.getMessage()); }
+            final java.io.File file = f;
+            final String why = error;
+            main.post(new Runnable() { @Override public void run() {
+                updating = false;
+                ready = file;
+                if (!now) return;
+                if (file == null) updateFailed(why); else installReady();
+            } });
+        } }.start();
+    }
+
+    private void installReady() {
+        if (ready == null) return;
+        final java.io.File f = ready;
+        ready = null;
+        final Context app = getApplicationContext();
+        // Na fila das fotos: instalar fecha a app, e antes disso tem de estar tudo gravado.
+        saver.execute(new Runnable() { @Override public void run() {
+            try { Updates.install(app, f); } catch (final Throwable e) {
+                main.post(new Runnable() { @Override public void run() { updateFailed(String.valueOf(e.getMessage())); } });
+            }
+        } });
+    }
+
+    private void updateNow() {
+        if (updating) return;
+        hud.showToast("A atualizar para a " + hud.update);
+        if (ready != null) installReady(); else prepareUpdate(true);
+    }
+
+    void updateFailed(String why) {
+        cam.log.append("atualizar: ").append(why).append('\n');
+        hud.showToast("Não consegui atualizar, tenta mais tarde");
+    }
+
+    private void onUpdateTile() {
+        SharedPreferences p = getPreferences(MODE_PRIVATE);
+        if (!Updates.allowed(this)) {
+            p.edit().putBoolean("autoUpdate", true).apply();
+            wantsUpdate = true;
+            try {
+                startActivity(new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.fromParts("package", getPackageName(), null)));
+                android.widget.Toast.makeText(this, "Autoriza a Lente a instalar atualizações e volta atrás", android.widget.Toast.LENGTH_LONG).show();
+            } catch (Exception e) { wantsUpdate = false; hud.showToast("Não consegui abrir as definições"); }
+        } else if (hud.update != null) updateNow();
+        else {
+            hud.autoUpdate = !hud.autoUpdate;
+            p.edit().putBoolean("autoUpdate", hud.autoUpdate).apply();
+            hud.showToast(hud.autoUpdate ? "Atualiza-se sozinha" : "Atualizações automáticas desligadas");
+        }
+    }
+
+    @Override protected void onStart() { super.onStart(); current = this; }
+
+    @Override protected void onStop() {
+        if (current == this) current = null;
+        if (hud.autoUpdate && !joining && !wantsUpdate) installReady();
+        super.onStop();
+    }
+
+    @Override public void onBackPressed() {
+        if (hud.sheet != Hud.NONE) { hud.sheet = Hud.NONE; hud.invalidate(); } else super.onBackPressed();
     }
 
     @Override public void onThumb() {
