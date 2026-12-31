@@ -21,6 +21,7 @@ final class Hud extends View {
         void onShutter();
         void onThumb();
         void onDiagnostics();
+        void onSample();
         void onBurst(boolean start);
         void onMemory(int index);
         void onSaveMemory();
@@ -713,7 +714,7 @@ final class Hud extends View {
     // ---- toques ----
 
     private static final int Z_NONE = 0, Z_DIAL = 1, Z_VIEW = 2, Z_SHUTTER = 3, Z_OTHER = 4, Z_SHEET = 5;
-    private boolean bursting;
+    private boolean bursting, onMode;
     private int held;
     private int pressed;
     private float downX, downY, lastX, pinch, dragPos;
@@ -724,7 +725,7 @@ final class Hud extends View {
             if (moved) return;
             if (pressed == Z_SHUTTER) { bursting = true; host.onBurst(true); }
             else if (pressed == Z_SHEET) { pressed = Z_NONE; host.onEditMemory(held); }
-            else if (pressed == Z_OTHER) { pressed = Z_NONE; host.onDiagnostics(); }
+            else if (pressed == Z_OTHER) { pressed = Z_NONE; if (onMode) host.onSample(); else host.onDiagnostics(); }
         }
     };
 
@@ -762,7 +763,8 @@ final class Hud extends View {
                 bursting = false;
                 if (pressed == Z_SHUTTER && !s.video && s.mode == Settings.PHOTO && countdown == 0) postDelayed(longPress, 380);
                 else if (pressed == Z_SHEET && sheet == SHEET_MEMORY) { held = tileAt(x, y); if (held >= 0 && held < s.memories.size()) postDelayed(longPress, 600); }
-                else if (pressed == Z_OTHER && chipAt(x, y) >= 0) postDelayed(longPress, 900);
+                onMode = pressed == Z_OTHER && !s.video && s.mode == Settings.CLEAN && near(x, y, modeX(), shutterY, 34);
+                if (onMode || pressed == Z_OTHER && chipAt(x, y) >= 0) postDelayed(longPress, 900);
                 invalidate();
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:

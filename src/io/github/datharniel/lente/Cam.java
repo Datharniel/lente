@@ -38,6 +38,7 @@ final class Cam {
         void onCaptureEnd();
         /** Foto i de uma sequência acabada de chegar. */
         void onFrame(int type, int i, int total, byte[] data, float crop, String name);
+        void onRawBurst(RawBurst burst);
         void onSequence(int type, List<byte[]> frames, float crop, String name);
         void onError(String message);
     }
@@ -76,6 +77,9 @@ final class Cam {
     private int shotOrientation;
     private boolean jpegDone, resultDone;
     private Image rawImage;
+    private boolean shotRaw;
+    /** Para onde vão as fotos RAW enquanto dura uma sequência; lido na thread da câmara. */
+    private volatile RawBurst rawSink;
     private CaptureResult rawResult;
 
     final StringBuilder log = new StringBuilder();
@@ -247,7 +251,7 @@ final class Cam {
     void stop() {
         stopVideo();
         openGeneration++; generation++;
-        opening = false; focusing = false; capturing = false; metering = false; metered = false; seq = null;
+        opening = false; focusing = false; capturing = false; metering = false; metered = false; dropSequence();
         if (session != null) { try { session.close(); } catch (Exception e) { note("fechar: " + e); } session = null; }
         if (device != null) { device.close(); device = null; }
         closeReaders();
@@ -268,7 +272,7 @@ final class Cam {
         if (!s.lens.cameraId.equals(logicalId)) { SurfaceTexture t = texture; stop(); start(t); return; }
         stopVideo();
         lens = s.lens;
-        regions = null; focusing = false; capturing = false; metering = false; metered = false; seq = null;
+        regions = null; focusing = false; capturing = false; metering = false; metered = false; dropSequence();
         if (s.video) attemptVideo(0); else attempt(0);
     }
 
@@ -362,9 +366,22 @@ final class Cam {
         out.onVideoEnd(v.stop());
     }
 
+    /** A Limpa junta fotos do sensor, por isso a sessão tem de as poder dar. */
+    private boolean needsRaw() { return s.lens != null && s.lens.raw && !s.video && (s.raw || s.mode == Settings.CLEAN); }
+    private boolean askedRaw, askedClean;
+
+    /** Depois de mudar de modo; devolve se foi preciso refazer a sessão. */
+    boolean modeChanged() {
+        if (device == null || s.video || askedRaw == needsRaw() && (!askedRaw || askedClean == (s.mode == Settings.CLEAN))) return false;
+        configure();
+        return true;
+    }
+
     private void attempt(final int level) {
+        askedRaw = needsRaw();
+        askedClean = s.mode == Settings.CLEAN;
         // Da combinação ideal para a mais compatível.
-        final boolean wantRaw = s.raw && lens.raw;
+        final boolean wantRaw = needsRaw();
         final boolean phys = !lens.isMain();
         final List<boolean[]> options = new ArrayList<boolean[]>();
         if (wantRaw) options.add(new boolean[]{phys, true});
@@ -392,11 +409,23 @@ final class Cam {
             outs.add(Api.output(jpegReader.getSurface(), pid));
             if (usingRaw) {
                 Size rs = largest(map.getOutputSizes(ImageFormat.RAW_SENSOR), Integer.MAX_VALUE);
-                rawReader = ImageReader.newInstance(rs.getWidth(), rs.getHeight(), ImageFormat.RAW_SENSOR, 2);
+                rawReader = ImageReader.newInstance(rs.getWidth(), rs.getHeight(), ImageFormat.RAW_SENSOR, s.mode == Settings.CLEAN ? 6 : 2);
                 rawReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                     @Override public void onImageAvailable(ImageReader r) {
                         final Image i = r.acquireNextImage();
                         if (i == null) return;
+                        final RawBurst sink = rawSink;
+                        if (sink != null) {
+                            final boolean ok = sink.add(i);
+                            i.close();
+                            main.post(new Runnable() { @Override public void run() {
+                                if (seq == null || seq.raw != sink) return;
+                                if (ok) seq.got++; else seq.failed++;
+                                out.onFrame(RAW_MERGE, seq.got + seq.failed - 1, seq.total, null, 1, seq.name);
+                                advance();
+                            } });
+                            return;
+                        }
                         main.post(new Runnable() { @Override public void run() {
                             if (gen != generation || !capturing || rawImage != null) { i.close(); return; }
                             rawImage = i; finishShot();
@@ -621,7 +650,8 @@ final class Cam {
         try {
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(jpegReader.getSurface());
-            if (usingRaw) b.addTarget(rawReader.getSurface());
+            shotRaw = usingRaw && s.raw;
+            if (shotRaw) b.addTarget(rawReader.getSurface());
             apply(b, true);
             shotOrientation = orientation(deviceRotation);
             b.set(CaptureRequest.JPEG_ORIENTATION, shotOrientation);
@@ -672,7 +702,7 @@ final class Cam {
 
     // ---- sequências: rajada, várias fotos numa e pilha de foco ----
 
-    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, MAX_BURST = 30;
+    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, RAW_MERGE = 3, MAX_BURST = 30;
 
     private static final class Seq {
         int type, total, got, failed;
@@ -683,9 +713,16 @@ final class Cam {
         int seen;
         long since;
         final List<byte[]> frames = new ArrayList<byte[]>();
+        RawBurst raw;
     }
 
     private Seq seq;
+
+    private void dropSequence() {
+        if (seq != null && seq.raw != null) seq.raw.close();
+        rawSink = null;
+        seq = null;
+    }
 
     boolean sequence(int type) {
         if (session == null || jpegReader == null || capturing || focusing) return false;
@@ -713,6 +750,80 @@ final class Cam {
             watch(q, 0);
             return true;
         } catch (Exception e) { note("sequência: " + e); seq = null; capturing = false; update(); return false; }
+    }
+
+    /** Pode juntar em RAW com a sessão atual? */
+    boolean canMergeRaw() { return usingRaw && lens != null && lens.manualExposure && session != null && RawBurst.room(context, rawReader.getWidth(), rawReader.getHeight(), 12); }
+
+    /**
+     * Uma foto normal e a seguir uma sequência RAW com o mesmo tempo mas menos ISO: o grão é quase igual e as luzes
+     * fortes deixam de rebentar. headroom = quantas vezes menos.
+     */
+    boolean rawSequence(int headroom) {
+        if (session == null || jpegReader == null || capturing || focusing || !canMergeRaw()) return false;
+        long t = s.expAuto ? s.liveTimeNs : s.timeNs;
+        int iso = s.expAuto ? s.liveIso : s.iso;
+        if (s.expAuto) {
+            double want = (double) iso / headroom;
+            iso = (int) Math.max(lens.isoMin, want);
+            if (want < iso) t = Math.max(lens.timeMin, (long) (t * want / iso));
+        }
+        int n = t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4;
+        Seq q = new Seq();
+        q.type = RAW_MERGE;
+        q.name = Saver.name();
+        q.total = n + 1;
+        try {
+            q.raw = new RawBurst(context, rawReader.getWidth(), rawReader.getHeight());
+            seq = q;
+            capturing = true;
+            rawSink = q.raw;
+            repeat();
+            seqRotation = deviceRotation;
+            q.raw.name = q.name;
+            q.raw.chars = chars();
+            q.raw.orientation = orientation(seqRotation);
+            q.raw.zoom = usingPhysical ? s.appCrop() : s.zoom;
+            session.capture(still(), sequenceCallback(q), main);
+            List<CaptureRequest> all = new ArrayList<CaptureRequest>();
+            for (int i = 0; i < n; i++) {
+                CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                b.addTarget(rawReader.getSurface());
+                apply(b, true);
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                b.set(CaptureRequest.CONTROL_AE_LOCK, false);
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, t));
+                b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+                if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
+                all.add(b.build());
+            }
+            final RawBurst raw = q.raw;
+            final Seq mine = q;
+            session.captureBurst(all, new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest r, TotalCaptureResult total) {
+                    if (raw.result == null) raw.logical = total;
+                    if (raw.result == null) raw.result = usingPhysical ? Api.physical(total, lens.physicalId) : total;
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
+                    if (seq != mine) return;
+                    note("raw, foto falhou: " + f.getReason());
+                    mine.failed++;
+                    advance();
+                }
+            }, main);
+            note("raw: " + n + " fotos, t=" + t + " iso=" + iso + " folga=" + headroom);
+            watch(q, 0);
+            return true;
+        } catch (Exception e) {
+            note("raw: " + e);
+            rawSink = null;
+            if (q.raw != null) q.raw.close();
+            seq = null; capturing = false;
+            update();
+            return false;
+        }
     }
 
     void stopBurst() { if (seq != null && seq.type == BURST) seq.stopping = true; }
@@ -783,8 +894,8 @@ final class Cam {
     private void advance() {
         Seq q = seq;
         if (q == null) return;
-        if (q.got + q.failed >= q.total || q.stopping) { if (q.type != MERGE || q.got + q.failed >= q.total) { endSequence(); return; } }
-        if (q.type != MERGE) try { step(); } catch (Exception e) { note("sequência: " + e); endSequence(); }
+        if (q.got + q.failed >= q.total || q.stopping) { if (q.type != MERGE && q.type != RAW_MERGE || q.got + q.failed >= q.total) { endSequence(); return; } }
+        if (q.type != MERGE && q.type != RAW_MERGE) try { step(); } catch (Exception e) { note("sequência: " + e); endSequence(); }
     }
 
     private void endSequence() {
@@ -792,8 +903,13 @@ final class Cam {
         if (q == null) return;
         seq = null;
         capturing = false;
+        rawSink = null;
         update();
-        out.onSequence(q.type, q.frames, q.crop, q.name);
+        if (q.type == RAW_MERGE) {
+            q.raw.jpeg = q.frames.isEmpty() ? null : q.frames.get(0);
+            q.raw.crop = s.appCrop();
+            out.onRawBurst(q.raw);
+        } else out.onSequence(q.type, q.frames, q.crop, q.name);
         out.onCaptureEnd();
     }
 
@@ -808,8 +924,8 @@ final class Cam {
     }
 
     private void finishShot() {
-        if (!capturing || !jpegDone || !resultDone || (usingRaw && rawImage == null)) return;
-        if (usingRaw) {
+        if (!capturing || !jpegDone || !resultDone || (shotRaw && rawImage == null)) return;
+        if (shotRaw) {
             int exif = shotOrientation == 90 ? 6 : shotOrientation == 180 ? 3 : shotOrientation == 270 ? 8 : 1;
             Image i = rawImage;
             rawImage = null;

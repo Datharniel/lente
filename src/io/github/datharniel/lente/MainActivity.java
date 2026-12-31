@@ -315,10 +315,11 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             case Hud.T_MODE:
                 stopCountdown();
                 s.mode = (s.mode + 1) % 3;
+                if (cam.modeChanged()) hud.switching(true);
                 if (s.mode == Settings.STACK) {
                     if (s.lens != null && s.lens.minFocus <= 0) hud.showToast("Esta lente tem foco fixo: a pilha não funciona");
                     else { s.tab = Settings.FOCUS; hud.showToast("Foca o ponto mais próximo e marca o início"); }
-                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias fotos para tirar o grão" : "Foto normal. Prende o botão para rajada");
+                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias fotos RAW: menos grão, mais detalhe" : "Foto normal. Prende o botão para rajada");
                 break;
             case Hud.T_RAW:
                 if (s.lens != null && !s.lens.raw && !s.raw) { hud.showToast("Esta lente não dá RAW"); break; }
@@ -459,7 +460,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
             boolean stack = s.mode == Settings.STACK;
             if (stack && s.stackPositions() == null) { hud.showToast("Esta lente tem foco fixo: a pilha não funciona"); return; }
-            if (cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast("Segura firme"); hud.invalidate(); }
+            boolean started = !stack && cam.canMergeRaw() && cam.rawSequence(brightSpots() ? 4 : 2);
+            if (started) lastRaw = null;
+            if (started || cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast("Segura firme"); hud.invalidate(); }
             return;
         }
         if (cam.capture()) {
@@ -538,6 +541,78 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         } });
     }
 
+    /** O conjunto da última Limpa, para se poder partilhar uma amostra. */
+    private RawBurst lastRaw;
+
+    /** Há luzes a rebentar no visor? Então vale a pena guardar mais folga. */
+    private boolean brightSpots() {
+        if (!texture.isAvailable()) return false;
+        Bitmap b = Bitmap.createBitmap(90, 120, Bitmap.Config.ARGB_8888);
+        texture.getBitmap(b);
+        int[] px = new int[90 * 120];
+        b.getPixels(px, 0, 90, 0, 0, 90, 120);
+        int n = 0;
+        for (int c : px) if (Math.max((c >> 16) & 255, Math.max((c >> 8) & 255, c & 255)) >= 248) n++;
+        return n > px.length / 250;
+    }
+
+    @Override public void onRawBurst(final RawBurst b) {
+        hud.shotProgress = -1;
+        joining = true;
+        hud.joinProgress = 0;
+        final boolean dng = s.raw;
+        final Context app = getApplicationContext();
+        saver.execute(new Runnable() { @Override public void run() {
+            final StringBuilder log = new StringBuilder();
+            RawJob.Done d = null;
+            Uri plain = null;
+            Bitmap t = null;
+            try {
+                d = RawJob.run(app, b, dng, new BitmapImg.Progress() { @Override public void at(final float p) {
+                    main.post(new Runnable() { @Override public void run() { if (joining) { hud.joinProgress = p; hud.invalidate(); } } });
+                } }, log);
+            } catch (Throwable e) {
+                log.append("raw: ").append(e).append('\n');
+                StackTraceElement[] st = e.getStackTrace();
+                if (st.length > 0) log.append("  ").append(st[0]).append('\n');
+                b.close();
+                // Se o motor falhar, fica a foto normal: não se perde o momento.
+                if (b.jpeg != null) try { plain = Saver.jpeg(app, b.jpeg, b.crop, b.name); t = Saver.thumb(b.jpeg); } catch (Throwable x) { failed(x); }
+            }
+            final RawJob.Done done = d;
+            final Uri uri = d != null ? d.uri : plain;
+            final Bitmap thumb = d != null ? d.thumb : t;
+            main.post(new Runnable() { @Override public void run() {
+                cam.log.append(log);
+                joining = false;
+                hud.joinProgress = -1;
+                if (b.meta != null) lastRaw = b;
+                if (uri != null) { last = uri; lastType = "image/jpeg"; hud.thumb = thumb; hud.showToast(done != null ? done.frames + " fotos RAW juntas" : "O RAW falhou, gravei a foto normal"); }
+                else hud.showToast("Não consegui tirar as fotos");
+                hud.invalidate();
+            } });
+        } });
+    }
+
+    @Override public void onSample() {
+        final RawBurst b = lastRaw;
+        if (b == null || joining) { hud.showToast(joining ? "Espera que a foto acabe" : "Tira primeiro uma foto Limpa"); return; }
+        hud.showToast("A preparar a amostra…");
+        final String diag = cam.diagnostics(lenses);
+        final Context app = getApplicationContext();
+        saver.execute(new Runnable() { @Override public void run() {
+            try {
+                final Uri u = RawJob.sample(app, b, diag);
+                main.post(new Runnable() { @Override public void run() {
+                    try {
+                        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, u)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Enviar amostra RAW"));
+                    } catch (Exception e) { hud.showToast("Ficou em Transferências, pasta Lente"); }
+                } });
+            } catch (final Throwable e) { main.post(new Runnable() { @Override public void run() { cam.log.append("amostra: ").append(e).append('\n'); hud.showToast("Não consegui preparar a amostra"); } }); }
+        } });
+    }
+
     private void logLater(final String t) { main.post(new Runnable() { @Override public void run() { cam.log.append(t).append('\n'); } }); }
 
     // ---- memórias ----
@@ -549,7 +624,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         boolean was = s.isMacro(), video = s.video;
         if (!s.restore(s.memories.get(i)[1])) { hud.showToast("Esta memória é de outra lente"); return; }
         onTick();
-        if (s.video != video) modeChanged(before, was); else changed(before, was);
+        if (s.video != video) modeChanged(before, was); else { changed(before, was); if (s.lens == before && cam.modeChanged()) hud.switching(true); }
         hud.showToast(s.memories.get(i)[0]);
     }
 

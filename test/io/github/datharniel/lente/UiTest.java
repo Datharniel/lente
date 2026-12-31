@@ -17,7 +17,7 @@ public class UiTest {
         String last = ""; Settings s;
         public void onChip(int i) { s.select(i); s.systemZoom = s.lens.isMain(); last = "chip" + i; } public void onSettings() { last = "set"; }
         public void onToggle(int w) { last = "toggle" + w; } public void onTapFocus(float u, float v) { last = String.format(Locale.ROOT, "focus %.2f %.2f", u, v); }
-        public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() { last = "diag"; } public void onBurst(boolean on) { last = "burst" + on; } public void onMemory(int i) { last = "mem" + i; } public void onSaveMemory() { last = "save"; } public void onEditMemory(int i) { last = "edit" + i; } public void onTick() {}
+        public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() { last = "diag"; } public void onSample() { last = "sample"; } public void onBurst(boolean on) { last = "burst" + on; } public void onMemory(int i) { last = "mem" + i; } public void onSaveMemory() { last = "save"; } public void onEditMemory(int i) { last = "edit" + i; } public void onTick() {}
     }
     static void tap(Hud h, float x, float y) { h.onTouchEvent(new MotionEvent(0, x, y)); h.onTouchEvent(new MotionEvent(1, x, y)); }
     static float f(Hud h, String n) { try { java.lang.reflect.Field q = Hud.class.getDeclaredField(n); q.setAccessible(true); return q.getFloat(h); } catch (Exception e) { throw new RuntimeException(e); } }
@@ -97,6 +97,8 @@ public class UiTest {
         s.select(2); s.tab = Settings.ZOOM; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle17"), "qualidade"); shot(hud, false, name + "-video"); String vs = s.save(); ok(Settings.summary(vs).startsWith("Vídeo"), "resumo de vídeo");
         hud.recording = true; hud.recordedMs = 83000; hud.audio = .6f; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle16"), "pausa"); host.last = ""; tap(hud, w * .88f, f(hud, "shutterY")); tap(hud, w * .71f, f(hud, "shutterY")); ok(host.last.equals(""), "botões escondidos a gravar"); tap(hud, w / 2f, f(hud, "shutterY")); ok(host.last.equals("shutter"), "parar"); s.setPos(Settings.ZOOM, .3f); shot(hud, false, name + "-gravar"); hud.recording = false;
         ok(s.flip() && s.lens.front && s.flip() && s.video, "frente em vídeo"); ok(s.restore(photo) && !s.video, "memória de foto"); ok(s.restore(vs) && s.video, "memória de vídeo"); s.setVideo(false); hud.relayout(w, h); ok(hud.view.left == 0 && s.lens != vl, "voltar às fotos");
+        // prender o botão Limpa prepara a amostra; prender uma lente dá o diagnóstico
+        s.mode = Settings.CLEAN; float shy = f(hud, "shutterY"); hud.onTouchEvent(new MotionEvent(0, w * .29f, shy)); hud.later.run(); hud.onTouchEvent(new MotionEvent(1, w * .29f, shy)); ok(host.last.equals("sample"), "amostra " + host.last); s.mode = 0;
         // pilha
         s.select(0); s.mode = Settings.STACK; s.tab = 0; float[] sp = s.stackPositions(); ok(sp.length >= 3 && sp.length <= 15 && sp[0] == 1 && sp[sp.length - 1] < 1, "pilha " + sp.length);
         tap(hud, w - 50 * d, val); ok(s.stackA == 1 && host.last.equals("toggle13"), "início"); s.setPos(0, .7f); tap(hud, w - 50 * d, val); sp = s.stackPositions(); ok(Math.abs(sp[sp.length - 1] - .7f) < 1e-3, "fim"); System.out.println(name + ": pilha de " + sp.length + " fotos");

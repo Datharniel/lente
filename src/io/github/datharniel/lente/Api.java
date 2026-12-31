@@ -28,6 +28,16 @@ final class Api {
     static final CaptureRequest.Key<Boolean> ENABLE_ZSL =
             (CaptureRequest.Key<Boolean>) field(CaptureRequest.class, "CONTROL_ENABLE_ZSL");
 
+    // Chaves de metadados do RAW: API 24, 28 e 34.
+    static final CaptureResult.Key<Integer> DYNAMIC_WHITE = (CaptureResult.Key<Integer>) field(CaptureResult.class, "SENSOR_DYNAMIC_WHITE_LEVEL");
+    static final CaptureResult.Key<float[]> DYNAMIC_BLACK = (CaptureResult.Key<float[]>) field(CaptureResult.class, "SENSOR_DYNAMIC_BLACK_LEVEL");
+    static final CaptureResult.Key<float[]> DISTORTION = (CaptureResult.Key<float[]>) field(CaptureResult.class, "LENS_DISTORTION");
+    static final CameraCharacteristics.Key<float[]> DISTORTION_FIXED = (CameraCharacteristics.Key<float[]>) field(CameraCharacteristics.class, "LENS_DISTORTION");
+    static final CaptureResult.Key<android.graphics.Rect> RAW_CROP = (CaptureResult.Key<android.graphics.Rect>) field(CaptureResult.class, "SCALER_RAW_CROP_REGION");
+
+    static <T> T get(CaptureResult r, CaptureResult.Key<T> k) { try { return k == null ? null : r.get(k); } catch (RuntimeException e) { return null; } }
+    static <T> T get(CameraCharacteristics c, CameraCharacteristics.Key<T> k) { try { return k == null ? null : c.get(k); } catch (RuntimeException e) { return null; } }
+
     private static Object field(Class<?> c, String name) {
         try { return c.getField(name).get(null); } catch (Throwable t) { return null; }
     }

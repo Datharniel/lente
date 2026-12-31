@@ -30,14 +30,14 @@ final class Fusion {
         void progress(float p);
     }
 
-    static final int THREADS = 4;
+    static final int THREADS = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors()));
     private static final int STRIP = 64;
 
     // ---- execução em faixas ----
 
-    private interface Strip { void run(int y0, int y1); }
+    interface Strip { void run(int y0, int y1); }
 
-    private static void strips(final int h, final Strip s) throws Exception {
+    static void strips(final int h, final Strip s) throws Exception {
         ExecutorService ex = Executors.newFixedThreadPool(THREADS);
         try {
             List<Future<Object>> f = new ArrayList<Future<Object>>();
@@ -110,10 +110,16 @@ final class Fusion {
     }
 
     /** O centro do píxel x num nível reduzido por k fica em (x + 0,5)k - 0,5 no tamanho inteiro. */
-    private static double up(double v, double k) { return (v + 0.5) * k - 0.5; }
-    private static double down(double v, double k) { return (v + 0.5) / k - 0.5; }
+    static double up(double v, double k) { return (v + 0.5) * k - 0.5; }
+    static double down(double v, double k) { return (v + 0.5) / k - 0.5; }
 
     static double[] align(Img refImg, Gray[] ref, Img curImg, Gray[] cur) {
+        // acerto final com as fotos inteiras
+        return refine(patches(refImg), patches(curImg), refImg.w(), refImg.h(), 1, 64, 4, 12, coarse(ref, cur));
+    }
+
+    /** Alinhamento só com as pirâmides (de 1/32 a 1/4 do tamanho). */
+    static double[] coarse(Gray[] ref, Gray[] cur) {
         double[] t = identity();
         // 1. deslocamento global, na versão mais pequena
         Gray a = ref[3], b = cur[3];
@@ -135,13 +141,12 @@ final class Fusion {
         // 2. blocos, cada vez com mais detalhe
         int[] tile = {32, 32, 24}, search = {2, 3, 3};
         for (int l = 2; l >= 0; l--) t = refine(patches(ref[l]), patches(cur[l]), ref[l].w, ref[l].h, 4 << l, tile[l], search[l], l == 0 ? 20 : 14, t);
-        // 3. acerto final com as fotos inteiras
-        return refine(patches(refImg), patches(curImg), refImg.w(), refImg.h(), 1, 64, 4, 12, t);
+        return t;
     }
 
-    private interface Patches { void get(float[] out, int x, int y, int w, int h); }
+    interface Patches { void get(float[] out, int x, int y, int w, int h); }
 
-    private static Patches patches(final Gray g) {
+    static Patches patches(final Gray g) {
         return new Patches() { @Override public void get(float[] o, int x, int y, int w, int h) {
             for (int r = 0; r < h; r++) System.arraycopy(g.p, (y + r) * g.w + x, o, r * w, w);
         } };
@@ -164,7 +169,7 @@ final class Fusion {
         };
     }
 
-    private static double[] refine(Patches ref, Patches cur, int w, int h, int k, int n, int r, int cols, double[] t) {
+    static double[] refine(Patches ref, Patches cur, int w, int h, int k, int n, int r, int cols, double[] t) {
         int rowsN = Math.max(3, cols * h / w), m = n + 2 * r;
         float[] a = new float[n * n], b = new float[m * m];
         List<double[]> pts = new ArrayList<double[]>();
@@ -204,7 +209,7 @@ final class Fusion {
         return f != null ? f : t;
     }
 
-    private static double peak(double l, double c, double r) {
+    static double peak(double l, double c, double r) {
         double d = l - 2 * c + r;
         return d <= 0 ? 0 : Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / d));
     }
@@ -530,7 +535,11 @@ final class Fusion {
     }
 
     /** Média em caixa, duas passagens. */
-    private static float[] blur(float[] a, int w, int h, int r) {
+    static float[] blur(float[] a, int w, int h, int r) { return blur(a, w, h, r, true); }
+    /** Igual, com o nome a lembrar que aceita valores negativos. */
+    static float[] blur2(float[] a, int w, int h, int r) { return blur(a, w, h, r, false); }
+
+    private static float[] blur(float[] a, int w, int h, int r, boolean positive) {
         float[] b = new float[a.length], c = new float[a.length];
         for (int y = 0; y < h; y++) {
             float s = 0;
@@ -545,7 +554,7 @@ final class Fusion {
             for (int y = -r; y < h; y++) {
                 if (y + r < h) s += b[(y + r) * w + x];
                 if (y - r - 1 >= 0) s -= b[(y - r - 1) * w + x];
-                if (y >= 0) c[y * w + x] = Math.max(0, s / (Math.min(h - 1, y + r) - Math.max(0, y - r) + 1));
+                if (y >= 0) { float v = s / (Math.min(h - 1, y + r) - Math.max(0, y - r) + 1); c[y * w + x] = positive ? Math.max(0, v) : v; }
             }
         }
         return c;

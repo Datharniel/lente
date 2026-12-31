@@ -1,0 +1,300 @@
+package io.github.datharniel.lente;
+
+import java.util.Arrays;
+
+/** Revelação: do resultado linear da RawFusion para uma fotografia. Tira o grão que sobra, abre as sombras, segura as luzes e afia. */
+final class Develop {
+    private Develop() {}
+
+    static final class Look {
+        /** Brilho médio pretendido (0..1, em sRGB), ou menor que 0 para escolher sozinho. */
+        float target = -1;
+        /** Quanto grão tirar: 0 nada, 1 tudo o que se conseguir. */
+        float luma = 0.7f, chroma = 1;
+        float sharpen = 0.7f, shadows = 1, saturation = 1.06f;
+        /** Só para medir: sem tons nem nitidez, com este ganho. */
+        float plain = 0;
+    }
+
+    private static final float SCALE = 65535 / 2.9f;   // raiz de RANGE + folga cabe em 2,9
+
+    static void run(final RawFusion.Linear in, final RawFusion.Meta m, final Look look, final Fusion.Img out, final RawFusion.Progress progress) throws Exception {
+        final int w = in.w, h = in.h, hw = w / 2, hh = h / 2;
+        // A raiz com esta folga torna o grão igual em sombras e luzes.
+        final float bias = Math.max(1e-6f, m.o / m.s);
+        final float unit = (float) Math.sqrt(m.s) / 2;
+        final float sr = unit * (float) Math.sqrt(m.wb[0]) * 1.15f, sg = unit * (float) Math.sqrt(m.wb[1]), sb = unit * (float) Math.sqrt(m.wb[2]) * 1.15f;
+        final float sigmaL = (float) Math.sqrt(sr * sr + 4 * sg * sg + sb * sb) / 4;
+        final float sigmaC = (float) Math.sqrt((sr * sr + sb * sb) / 2 + sg * sg) / 1.6f;
+
+        final float[] dec = new float[65536];
+        for (int i = 0; i < dec.length; i++) { float v = i / 65535f; dec[i] = v * v * RawFusion.RANGE - RawFusion.LIFT; }
+
+        // Luminância inteira, cor a metade: a vista não nota e o grão de cor desaparece muito melhor.
+        char[] luma = new char[w * h];
+        float[] u = new float[hw * hh], v = new float[hw * hh];
+        final char[] l0 = luma;
+        final float[] u0 = u, v0 = v;
+        final float br = bias * m.wb[0], bg = bias * m.wb[1], bb = bias * m.wb[2];
+        Fusion.strips(h, new Fusion.Strip() { @Override public void run(int a, int z) {
+            for (int y = a; y < z; y++) for (int x = 0, i = y * w; x < w; x++, i++) {
+                float r = root(dec[in.r[i]] + br), g = root(dec[in.g[i]] + bg), b = root(dec[in.b[i]] + bb);
+                l0[i] = code((r + 2 * g + b) / 4);
+                if (x / 2 < hw && y / 2 < hh) { int k = (y / 2) * hw + x / 2; u0[k] += (r - g) / 4; v0[k] += (b - g) / 4; }
+            }
+        } });
+        in.r = in.g = in.b = null;
+        progress.at(0.79f);
+
+        final float[] half = shrink(luma, w, h);
+        if (look.chroma > 0) {
+            float[] u1 = new float[u.length], v1 = new float[u.length];
+            for (int step = 1; step <= 16; step *= 2) {
+                chroma(half, u, v, u1, v1, hw, hh, step, in.grain, (w + 1) / 2, sigmaL, sigmaC * (step == 1 ? 1 : 0.75f));
+                float[] t = u; u = u1; u1 = t; t = v; v = v1; v1 = t;
+            }
+        }
+        progress.at(0.84f);
+        if (look.luma > 0) {
+            char[] a = luma, b = new char[luma.length];
+            int steps = 0;
+            for (int step = 1; step <= (sigmaL * residual(in) > 0.006f ? 8 : 4); step *= 2) {
+                luma(a, b, w, h, step, in.grain, (w + 1) / 2, sigmaL, look.luma * (step == 1 ? 1 : 0.8f));
+                char[] t = a; a = b; b = t; steps++;
+            }
+            luma = a;
+        }
+        progress.at(0.9f);
+
+        final char[] lf = luma;
+        final float[] uf = u, vf = v;
+        final Tone tone = look.plain > 0 ? null : new Tone(lf, uf, vf, w, h, hw, hh, m, bias, in.frames, look);
+        progress.at(0.93f);
+        final float[] c = m.ccm;
+        Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            int[] o = new int[w * (y1 - y0)];
+            for (int y = y0; y < y1; y++) {
+                float cy = (y - 0.5f) / 2;
+                int jy = Math.max(0, Math.min(hh - 2, (int) Math.floor(cy)));
+                float fy = Math.max(0, Math.min(1, cy - jy));
+                int seed = y * 7919 + 17;
+                for (int x = 0; x < w; x++) {
+                    int i = y * w + x;
+                    float l = lf[i] / SCALE;
+                    float cx = (x - 0.5f) / 2;
+                    int jx = Math.max(0, Math.min(hw - 2, (int) Math.floor(cx)));
+                    float fx = Math.max(0, Math.min(1, cx - jx));
+                    int k = jy * hw + jx;
+                    float a = (1 - fx) * (1 - fy), b = fx * (1 - fy), d = (1 - fx) * fy, e = fx * fy;
+                    float cu = uf[k] * a + uf[k + 1] * b + uf[k + hw] * d + uf[k + hw + 1] * e;
+                    float cv = vf[k] * a + vf[k + 1] * b + vf[k + hw] * d + vf[k + hw + 1] * e;
+                    if (tone != null && look.sharpen > 0) l = sharpen(lf, w, h, x, y, l, look.sharpen, sigmaL);
+                    float g = l - (cu + cv) / 4, r = Math.max(0, g + cu), bl = Math.max(0, g + cv);
+                    g = Math.max(0, g);
+                    r = r * r - br; g = g * g - bg; bl = bl * bl - bb;
+                    float rr = c[0] * r + c[1] * g + c[2] * bl, gg = c[3] * r + c[4] * g + c[5] * bl, b2 = c[6] * r + c[7] * g + c[8] * bl;
+                    int px;
+                    if (tone == null) px = pack(rr * look.plain, gg * look.plain, b2 * look.plain, 0);
+                    else {
+                        seed = seed * 1103515245 + 12345;
+                        px = tone.apply(rr, gg, b2, x, y, ((seed >> 16) & 255) / 255f - 0.5f);
+                    }
+                    o[(y - y0) * w + x] = px;
+                }
+            }
+            out.set(o, y0, y1 - y0);
+        } });
+        progress.at(1);
+    }
+
+    /** Grão médio que sobrou, face a uma só foto. */
+    private static float residual(RawFusion.Linear in) {
+        long s = 0;
+        for (int i = 0; i < in.grain.length; i += 16) s += in.grain[i] & 255;
+        return s / (100f * Math.max(1, in.grain.length / 16));
+    }
+
+    private static float root(float x) { return x <= 0 ? 0 : (float) Math.sqrt(x); }
+    private static char code(float l) { return (char) Math.max(0, Math.min(65535, l * SCALE + 0.5f)); }
+
+    private static float[] shrink(char[] l, int w, int h) {
+        int hw = w / 2, hh = h / 2;
+        float[] o = new float[hw * hh];
+        for (int y = 0; y < hh; y++) for (int x = 0, i = 2 * y * w; x < hw; x++, i += 2)
+            o[y * hw + x] = (l[i] + l[i + 1] + l[i + w] + l[i + w + 1]) / (4 * SCALE);
+        return o;
+    }
+
+    /** Cor: média alargada que não atravessa contornos de luz nem de cor. */
+    private static void chroma(final float[] l, final float[] u, final float[] v, final float[] ou, final float[] ov, final int w, final int h, final int step,
+                               final byte[] grain, final int gw, final float sigmaL, final float sigmaC) throws Exception {
+        Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                float n = (grain[y * gw + x] & 255) / 100f + 0.02f;
+                float kl = 1 / (sq(3.2f * sigmaL * n) + 1e-7f), kc = 1 / (sq(3.0f * sigmaC * n) + 1e-7f);
+                float sw = 4, su = 4 * u[i], sv = 4 * v[i];
+                for (int j = -1; j <= 1; j++) {
+                    int yy = y + j * step;
+                    if (yy < 0 || yy >= h) continue;
+                    for (int q = -1; q <= 1; q++) {
+                        int xx = x + q * step;
+                        if ((j | q) == 0 || xx < 0 || xx >= w) continue;
+                        int k = yy * w + xx;
+                        float d = sq(l[k] - l[i]) * kl + (sq(u[k] - u[i]) + sq(v[k] - v[i])) * kc;
+                        if (d > 9) continue;
+                        float f = (j == 0 || q == 0 ? 2 : 1) * RawFusion.exp(d);
+                        sw += f; su += f * u[k]; sv += f * v[k];
+                    }
+                }
+                ou[i] = su / sw; ov[i] = sv / sw;
+            }
+        } });
+    }
+
+    private static float sq(float x) { return x * x; }
+
+    private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength) throws Exception {
+        Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f + 0.01f;
+                float k2 = 1 / sq(2.4f * sigma * n * SCALE / (step == 1 ? 1 : step == 2 ? 1.6f : step == 4 ? 2.6f : 4) + 1);
+                float c = l[i], sw = 4, s = 4 * c;
+                for (int j = -1; j <= 1; j++) {
+                    int yy = y + j * step;
+                    if (yy < 0 || yy >= h) continue;
+                    for (int q = -1; q <= 1; q++) {
+                        int xx = x + q * step;
+                        if ((j | q) == 0 || xx < 0 || xx >= w) continue;
+                        float v = l[yy * w + xx], d = sq(v - c) * k2;
+                        if (d > 9) continue;
+                        float f = (j == 0 || q == 0 ? 2 : 1) * RawFusion.exp(d);
+                        sw += f; s += f * v;
+                    }
+                }
+                out[i] = (char) (c + (s / sw - c) * strength + 0.5f);
+            }
+        } });
+    }
+
+    /** Nitidez em dois raios, só acima do grão e sem auréolas. */
+    private static float sharpen(char[] l, int w, int h, int x, int y, float c, float amount, float sigma) {
+        if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) return c;
+        int i = y * w + x;
+        float n = l[i - w], s = l[i + w], e = l[i + 1], o = l[i - 1];
+        float ne = l[i - w + 1], no = l[i - w - 1], se = l[i + w + 1], so = l[i + w - 1];
+        float near = (4 * l[i] + 2 * (n + s + e + o) + ne + no + se + so) / 16;
+        float far = (n + s + e + o + ne + no + se + so + l[i - 2] + l[i + 2] + l[i - 2 * w] + l[i + 2 * w]) / 12;
+        float d = (l[i] - near) * 1.5f + (l[i] - far) * 0.6f, floor = sigma * SCALE * 0.35f;
+        d = d > floor ? d - floor : d < -floor ? d + floor : 0;
+        float hi = Math.max(l[i], Math.max(Math.max(n, s), Math.max(e, o))), lo = Math.min(l[i], Math.min(Math.min(n, s), Math.min(e, o)));
+        float room = (hi - lo) * 0.18f;
+        return Math.max(0, Math.max(lo - room, Math.min(hi + room, l[i] + d * amount)) / SCALE);
+    }
+
+    private static final int GAMMA = 4096;
+    private static final float[] SRGB = new float[GAMMA + 2];
+    static {
+        for (int i = 0; i < SRGB.length; i++) { double v = i / (double) GAMMA; v *= v; SRGB[i] = (float) (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055); }
+    }
+    /** Linear 0..1 para sRGB 0..1; a tabela é em raiz, para ter resolução nas sombras. */
+    static float srgb(float v) {
+        if (v <= 0) return 0;
+        if (v >= 1) return 1;
+        float p = (float) Math.sqrt(v) * GAMMA;
+        int i = (int) p;
+        return SRGB[i] + (SRGB[i + 1] - SRGB[i]) * (p - i);
+    }
+
+    private static int pack(float r, float g, float b, float dither) {
+        return 0xFF000000 | b8(srgb(r) * 255 + dither) << 16 | b8(srgb(g) * 255 + dither) << 8 | b8(srgb(b) * 255 + dither);
+    }
+    private static int b8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (int) (v + 0.5f); }
+
+    /** Tons: uma curva global sobre a luz de cada zona, com o detalhe intacto por cima. */
+    private static final class Tone {
+        private static final int D = 8;
+        final int w, h;
+        /** Base local em log2, como a·l + b (filtro guiado), em baixa resolução. */
+        final float[] a, b;
+        float exposure;
+        final float shadows, saturation;
+        /** Abaixo disto é tudo grão: as curvas não o tratam como luz. */
+        final float floor;
+
+        Tone(char[] l, float[] u, float[] v, int fw, int fh, int hw, int hh, RawFusion.Meta m, float bias, int frames, Look look) {
+            w = Math.max(2, fw / D); h = Math.max(2, fh / D);
+            shadows = look.shadows; saturation = look.saturation;
+            floor = 5e-5f + 0.06f * bias / (float) Math.sqrt(Math.max(1, frames));
+            float[] lum = new float[w * h];
+            float[] c = m.ccm;
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                float s = 0, su = 0, sv = 0;
+                for (int j = 0; j < D; j++) for (int i = 0; i < D; i++) s += l[Math.min(fh - 1, y * D + j) * fw + Math.min(fw - 1, x * D + i)];
+                for (int j = 0; j < D / 2; j++) for (int i = 0; i < D / 2; i++) { int k = Math.min(hh - 1, y * D / 2 + j) * hw + Math.min(hw - 1, x * D / 2 + i); su += u[k]; sv += v[k]; }
+                s /= D * D * SCALE; su /= D * D / 4f; sv /= D * D / 4f;
+                float g = s - (su + sv) / 4, r = Math.max(0, g + su), bl = Math.max(0, g + sv);
+                g = Math.max(0, g);
+                r = r * r - bias * m.wb[0]; g = g * g - bias * m.wb[1]; bl = bl * bl - bias * m.wb[2];
+                lum[y * w + x] = log(Math.max(0, luminance(c, r, g, bl)) + floor);
+            }
+            // Filtro guiado: separa a luz de cada zona dos pormenores sem criar auréolas.
+            int rad = Math.max(4, Math.max(w, h) / 18);
+            float[] sq = new float[lum.length];
+            for (int i = 0; i < sq.length; i++) sq[i] = lum[i] * lum[i];
+            float[] mean = Fusion.blur2(lum, w, h, rad), var = Fusion.blur2(sq, w, h, rad);
+            float[] ka = new float[lum.length], kb = new float[lum.length];
+            for (int i = 0; i < ka.length; i++) { float s = Math.max(0, var[i] - mean[i] * mean[i]); ka[i] = s / (s + 0.35f); kb[i] = mean[i] * (1 - ka[i]); }
+            a = Fusion.blur2(ka, w, h, rad); b = Fusion.blur2(kb, w, h, rad);
+
+            float target = look.target > 0 ? Math.max(0.12f, Math.min(0.62f, look.target)) : 0.42f;
+            float lo = -6, hi = 12;
+            for (int it = 0; it < 18; it++) {
+                exposure = (lo + hi) / 2;
+                double s = 0;
+                for (int i = 0; i < lum.length; i++) s += srgb(knee((float) ((Math.pow(2, lum[i]) - floor) * Math.pow(2, gain(a[i] * lum[i] + b[i])))));
+                if (s / lum.length < target) lo = exposure; else hi = exposure;
+            }
+        }
+
+        private static float luminance(float[] c, float r, float g, float b) {
+            return 0.2126f * (c[0] * r + c[1] * g + c[2] * b) + 0.7152f * (c[3] * r + c[4] * g + c[5] * b) + 0.0722f * (c[6] * r + c[7] * g + c[8] * b);
+        }
+
+        private static float log(float y) { return (float) (Math.log(Math.max(2e-5f, y)) * 1.442695); }
+
+        /** Ganho em stops para uma zona cuja luz é base. */
+        private float gain(float base) {
+            float e = base + exposure + 2.474f;   // 0 = cinzento médio
+            float t = e > 0 ? 2.45f * (1 - (float) Math.exp(-e / 2.45f)) : -8.5f / shadows * (1 - (float) Math.exp(e * shadows / 8.5f));
+            // Contraste à volta do meio, para não ficar com ar de HDR.
+            t += 0.2f * e * (float) Math.exp(-e * e / 5);
+            return t - base - 2.474f;
+        }
+
+        private static float knee(float v) { return v < 0.75f ? v : 0.75f + 0.25f * (1 - (float) Math.exp(-(v - 0.75f) / 0.25f)); }
+
+        int apply(float r, float g, float bl, int x, int y, float dither) {
+            float lum = Math.max(0, 0.2126f * r + 0.7152f * g + 0.0722f * bl), l = log(lum + floor), real = lum / (lum + floor);
+            float gx = Math.max(0, Math.min(w - 1.001f, (x + 0.5f) / D - 0.5f)), gy = Math.max(0, Math.min(h - 1.001f, (y + 0.5f) / D - 0.5f));
+            int ix = (int) gx, iy = (int) gy, i = iy * w + ix;
+            float fx = gx - ix, fy = gy - iy, w0 = (1 - fx) * (1 - fy), w1 = fx * (1 - fy), w2 = (1 - fx) * fy, w3 = fx * fy;
+            float ka = a[i] * w0 + a[i + 1] * w1 + a[i + w] * w2 + a[i + w + 1] * w3, kb = b[i] * w0 + b[i + 1] * w1 + b[i + w] * w2 + b[i + w + 1] * w3;
+            float k = (float) Math.exp(gain(ka * l + kb) * 0.6931472f);
+            r *= k; g *= k; bl *= k; lum *= k;
+            // Nas sombras profundas a cor já não é informação, é grão.
+            float sat = saturation * Math.min(1, 0.55f + lum * 22) * real;
+            r = lum + (r - lum) * sat; g = lum + (g - lum) * sat; bl = lum + (bl - lum) * sat;
+            float top = Math.max(r, Math.max(g, bl));
+            if (top > 0.75f) {
+                float t = knee(top), q = t / top;
+                // Ao chegar ao branco as cores fortes clareiam em vez de saltarem para uma cor pura.
+                float wash = Math.min(1, Math.max(0, top - 1) * 0.35f);
+                r = r * q; g = g * q; bl = bl * q;
+                r += (t - r) * wash; g += (t - g) * wash; bl += (t - bl) * wash;
+            }
+            return pack(r, g, bl, dither);
+        }
+    }
+}
