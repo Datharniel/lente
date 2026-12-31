@@ -8,6 +8,8 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
+[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.3.0, com vídeo.
+
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
@@ -36,7 +38,7 @@ Se alguma lente falhar, carrega sem largar num botão de lente: copia um diagnó
 
 ## Privacidade
 
-A app liga-se apenas ao GitHub, para procurar e descarregar versões novas. As fotos nunca saem do telemóvel.
+A app liga-se apenas ao GitHub, para procurar e descarregar versões novas. As fotos e os vídeos nunca saem do telemóvel, e o microfone só é usado a gravar vídeo.
 
 ## Desenvolvimento
 

@@ -1,7 +1,7 @@
 package io.github.datharniel.lente;
 
 /** Uma câmara física traseira e o que ela consegue fazer. */
-final class Lens {
+final class Lens implements Cloneable {
     /** null = câmara principal, usada pela câmara lógica com o zoom do sistema. */
     String physicalId;
     /** Câmara lógica a abrir para usar esta lente. */
@@ -22,6 +22,18 @@ final class Lens {
     /** Zoom total mínimo e máximo sem trocar de lente. */
     float zoomMin = 1, zoomMax = 8;
     boolean raw, manualExposure = true;
+    /** Em vídeo o zoom é todo do sistema, para se poder atravessar as lentes a gravar. */
+    Lens video;
+    /** {largura, altura, fps} que esta câmara grava. */
+    final java.util.List<int[]> videoModes = new java.util.ArrayList<int[]>();
+
+    Lens forVideo(float zoomMin, float zoomMax) {
+        try {
+            Lens l = (Lens) clone();
+            l.zoomMin = zoomMin; l.zoomMax = zoomMax;
+            return video = l;
+        } catch (CloneNotSupportedException e) { throw new IllegalStateException(e); }
+    }
 
     boolean isMain() { return physicalId == null; }
 

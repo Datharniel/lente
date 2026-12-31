@@ -50,6 +50,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private OrientationEventListener orientation;
     private List<Lens> lenses = new ArrayList<Lens>();
     private Uri last;
+    private String lastType = "image/jpeg";
+    private int savedFlash;
+    private boolean micAsked;
     private boolean rawSaving, resumed, asked, peakBusy, peakingBeforeMacro;
     private int countdown;
     private SensorManager sensors;
@@ -70,6 +73,11 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         s.light = p.getBoolean("flash", false) ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF;
         s.histogram = p.getBoolean("histogram", false);
         s.zebra = p.getBoolean("zebra", false);
+        s.stabilize = p.getBoolean("stabilize", true);
+        s.sound = p.getBoolean("sound", true);
+        s.videoHeight = p.getInt("videoHeight", 2160);
+        s.fps = p.getInt("fps", 30);
+        savedFlash = s.light;
         for (int i = 0; i < Settings.MAX_MEMORIES && p.contains("mem" + i); i++)
             s.memories.add(new String[]{p.getString("memName" + i, "?"), p.getString("mem" + i, "")});
         sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
@@ -115,9 +123,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private void placeTexture() {
         if (hud.view.width() <= 0) return;
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) texture.getLayoutParams();
-        int w = Math.round(hud.view.width()), h = Math.round(hud.view.height()), t = Math.round(hud.view.top);
-        if (p.width != w || p.height != h || p.topMargin != t) {
-            p.width = w; p.height = h; p.topMargin = t;
+        int w = Math.round(hud.view.width()), h = Math.round(hud.view.height()), t = Math.round(hud.view.top), l = Math.round(hud.view.left);
+        if (p.width != w || p.height != h || p.topMargin != t || p.leftMargin != l) {
+            p.width = w; p.height = h; p.topMargin = t; p.leftMargin = l;
             texture.setLayoutParams(p);
         }
     }
@@ -148,7 +156,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         screenFlash(false);
         cam.stop();
         SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
-        e.putBoolean("flash", s.light == Settings.LIGHT_FLASH).putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
+        e.putBoolean("flash", (s.video ? savedFlash : s.light) == Settings.LIGHT_FLASH)
+                .putBoolean("stabilize", s.stabilize).putBoolean("sound", s.sound).putInt("videoHeight", s.videoHeight).putInt("fps", s.fps)
+                .putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
                 .putBoolean("histogram", s.histogram).putBoolean("zebra", s.zebra)
                 .putBoolean("peaking", s.isMacro() ? peakingBeforeMacro : s.peaking).apply();
         super.onPause();
@@ -157,6 +167,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override protected void onDestroy() { saver.shutdown(); peaker.shutdown(); super.onDestroy(); }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (code != 1) return;   // microfone: sem ele grava-se sem som
         if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) { hud.message = null; if (resumed) begin(); }
         else needPermission();
     }
@@ -195,18 +206,19 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             if (!resumed) return;
             main.postDelayed(this, 90);
             if (!(s.peaking || s.zebra || s.histogram) || peakBusy || !texture.isAvailable() || texture.getWidth() < 10) return;
-            if (small == null) small = Bitmap.createBitmap(360, 480, Bitmap.Config.ARGB_8888);
+            final int sw = s.video ? 270 : 360;
+            if (small == null || small.getWidth() != sw) small = Bitmap.createBitmap(sw, 480, Bitmap.Config.ARGB_8888);
             texture.getBitmap(small);
             peakBusy = true;
-            final int[] px = new int[360 * 480];
-            small.getPixels(px, 0, 360, 0, 0, 360, 480);
+            final int[] px = new int[sw * 480];
+            small.getPixels(px, 0, sw, 0, 0, sw, 480);
             final boolean peaking = s.peaking, zebra = s.zebra, histogram = s.histogram;
             peaker.execute(new Runnable() { @Override public void run() {
                 int[] o = new int[px.length];
-                if (peaking) Peaking.run(px, 360, 480, 0xFFFF5C39, o);
-                if (zebra) Analysis.zebra(px, 360, o);
+                if (peaking) Peaking.run(px, sw, 480, 0xFFFF5C39, o);
+                if (zebra) Analysis.zebra(px, sw, o);
                 final float[] h = histogram ? Analysis.histogram(px) : null;
-                final Bitmap b = peaking || zebra ? Bitmap.createBitmap(o, 360, 480, Bitmap.Config.ARGB_8888) : null;
+                final Bitmap b = peaking || zebra ? Bitmap.createBitmap(o, sw, 480, Bitmap.Config.ARGB_8888) : null;
                 main.post(new Runnable() { @Override public void run() { peakBusy = false; hud.peakBitmap = b; hud.histogram = h; hud.invalidate(); } });
             } });
         }
@@ -216,6 +228,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onChip(int i) {
         if (hud.busy || lenses.isEmpty()) return;
+        if (cam.isRecording() && s.chips.get(i).lens != s.lens) { hud.showToast("A macro não se troca a meio da gravação"); return; }
         onTick();
         Lens before = s.lens;
         boolean was = s.isMacro();
@@ -235,9 +248,43 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onToggle(int which) {
         if (hud.busy) return;
+        if (cam.isRecording() && (which == Hud.T_FLIP || which == Hud.T_VIDEO || which == Hud.T_QUALITY || which == Hud.T_STABILIZE
+                || which == Hud.T_SOUND || which == Hud.T_RAW || which == Hud.T_UPDATE || which == Hud.T_TIMER)) {
+            hud.showToast("Só depois de parares de gravar");
+            return;
+        }
         onTick();
         switch (which) {
+            case Hud.T_VIDEO: {
+                Lens before = s.lens;
+                boolean was = s.isMacro();
+                if (!s.video && (s.lens == null || s.lens.videoModes.isEmpty())) { hud.showToast("Esta câmara não dá vídeo"); break; }
+                stopCountdown();
+                s.setVideo(!s.video);
+                modeChanged(before, was);
+                break;
+            }
+            case Hud.T_QUALITY:
+                s.nextVideoMode();
+                hud.showToast(Settings.videoLabel(s.videoMode()) + " fps");
+                hud.switching(true);
+                cam.configure();
+                break;
+            case Hud.T_STABILIZE: s.stabilize = !s.stabilize; cam.update(); hud.showToast(s.stabilize ? "Vídeo estabilizado" : "Sem estabilização"); break;
+            case Hud.T_SOUND:
+                s.sound = !s.sound;
+                if (s.sound && !micAllowed()) askMic();
+                hud.showToast(s.sound ? "Vídeo com som" : "Vídeo sem som");
+                break;
+            case Hud.T_PAUSE: pauseVideo(); break;
             case Hud.T_TORCH:
+                if (s.video) {
+                    if (s.front) { hud.showToast("A câmara da frente não tem luz"); break; }
+                    s.light = s.light == Settings.LIGHT_TORCH ? Settings.LIGHT_OFF : Settings.LIGHT_TORCH;
+                    cam.update();
+                    hud.showToast(s.light == Settings.LIGHT_TORCH ? "Luz contínua" : "Luz desligada");
+                    break;
+                }
                 s.light = s.front ? (s.light == Settings.LIGHT_OFF ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF) : (s.light + 1) % 3;
                 cam.update();
                 hud.showToast(s.light == Settings.LIGHT_OFF ? "Flash desligado" : s.light == Settings.LIGHT_TORCH ? "Luz contínua"
@@ -285,6 +332,72 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud.invalidate();
     }
 
+    // ---- vídeo ----
+
+    /** Depois de trocar entre foto e vídeo: visor de outro formato e outra sessão. */
+    private void modeChanged(Lens before, boolean wasMacro) {
+        if (s.video) { savedFlash = s.light == Settings.LIGHT_TORCH ? Settings.LIGHT_OFF : s.light; s.light = Settings.LIGHT_OFF; }
+        else s.light = savedFlash;
+        hud.sheet = Hud.NONE;
+        hud.peakBitmap = null;
+        hud.histogram = null;
+        hud.relayout(hud.getWidth(), hud.getHeight());
+        placeTexture();
+        changed(before, wasMacro);
+        if (s.video && s.sound && !micAllowed() && !micAsked) askMic();
+    }
+
+    private boolean micAllowed() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
+    private void askMic() { micAsked = true; requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2); }
+
+    private long recordStart, recordBefore;
+
+    private void toggleVideo() {
+        if (cam.isRecording()) { cam.stopVideo(); return; }
+        boolean audio = s.sound && micAllowed();
+        if (!cam.startVideo(audio)) { hud.showToast("Não consegui começar a gravar"); return; }
+        if (s.sound && !audio) hud.showToast("Sem acesso ao microfone: grava sem som");
+        hud.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        hud.recording = true;
+        hud.paused = false;
+        hud.sheet = Hud.NONE;
+        hud.audio = audio ? 0 : -1;
+        recordBefore = 0;
+        recordStart = android.os.SystemClock.elapsedRealtime();
+        main.removeCallbacks(recordTick);
+        main.post(recordTick);
+    }
+
+    private void pauseVideo() {
+        if (!cam.isRecording() || !cam.pauseVideo(!hud.paused)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!hud.paused) recordBefore += now - recordStart; else recordStart = now;
+        hud.paused = !hud.paused;
+    }
+
+    private final Runnable recordTick = new Runnable() {
+        @Override public void run() {
+            if (!hud.recording) return;
+            hud.recordedMs = recordBefore + (hud.paused ? 0 : android.os.SystemClock.elapsedRealtime() - recordStart);
+            if (hud.audio >= 0) hud.audio = Math.max(hud.paused ? 0 : cam.audioLevel(), hud.audio * 0.75f);
+            hud.invalidate();
+            main.postDelayed(this, 100);
+        }
+    };
+
+    @Override public void onVideoEnd(final Uri video) {
+        hud.recording = false;
+        hud.paused = false;
+        main.removeCallbacks(recordTick);
+        hud.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (video == null) { hud.showToast("O vídeo ficou vazio, tenta outra vez"); return; }
+        final Context app = getApplicationContext();
+        saver.execute(new Runnable() { @Override public void run() {
+            final Bitmap t = Video.thumb(app, video);
+            main.post(new Runnable() { @Override public void run() { last = video; lastType = "video/mp4"; hud.thumb = t; hud.showToast("Vídeo guardado"); } });
+        } });
+    }
+
     @Override public void onTapFocus(float u, float v) {
         if (hud.message != null) {
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -301,6 +414,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onShutter() {
         if (countdown > 0) { stopCountdown(); return; }
         if (hud.busy) return;
+        if (cam.isRecording()) { toggleVideo(); return; }
         if (s.timer > 0) { countdown = s.timer; main.post(count); } else shoot();
     }
 
@@ -331,6 +445,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     };
 
     private void shoot() {
+        if (s.video) { toggleVideo(); return; }
         if (s.front && s.light == Settings.LIGHT_FLASH && !joining) {
             // O ecrã acende e a exposição tem tempo de se adaptar.
             hud.busy = true;
@@ -374,7 +489,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 final double sharp = BitmapImg.sharpness(data);
                 final Bitmap t = Saver.thumb(data);
                 main.post(new Runnable() { @Override public void run() {
-                    if (sharp > bestSharpness) { bestSharpness = sharp; bestFrame = i + 1; last = u; hud.thumb = t; hud.invalidate(); }
+                    if (sharp > bestSharpness) { bestSharpness = sharp; bestFrame = i + 1; last = u; lastType = "image/jpeg"; hud.thumb = t; hud.invalidate(); }
                 } });
             } catch (Throwable e) { failed(e); }
         } });
@@ -417,7 +532,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             main.post(new Runnable() { @Override public void run() {
                 joining = false;
                 hud.joinProgress = -1;
-                if (uri != null) { last = uri; hud.thumb = thumb; hud.showToast(ok ? n + " fotos juntas numa" : "Não consegui juntar, gravei a primeira"); }
+                if (uri != null) { last = uri; lastType = "image/jpeg"; hud.thumb = thumb; hud.showToast(ok ? n + " fotos juntas numa" : "Não consegui juntar, gravei a primeira"); }
                 hud.invalidate();
             } });
         } });
@@ -429,11 +544,12 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onMemory(int i) {
         if (hud.busy || lenses.isEmpty()) return;
+        if (cam.isRecording()) { hud.showToast("Só depois de parares de gravar"); return; }
         Lens before = s.lens;
-        boolean was = s.isMacro();
+        boolean was = s.isMacro(), video = s.video;
         if (!s.restore(s.memories.get(i)[1])) { hud.showToast("Esta memória é de outra lente"); return; }
         onTick();
-        changed(before, was);
+        if (s.video != video) modeChanged(before, was); else changed(before, was);
         hud.showToast(s.memories.get(i)[0]);
     }
 
@@ -610,7 +726,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onThumb() {
         try {
-            if (last != null) startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(last, "image/jpeg")
+            if (last != null) startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(last, lastType)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (Exception e) { hud.showToast("Não encontrei uma app de galeria"); }
     }
@@ -644,7 +760,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             try {
                 final Uri u = Saver.jpeg(getApplicationContext(), data, crop, name);
                 final Bitmap t = Saver.thumb(data);
-                main.post(new Runnable() { @Override public void run() { last = u; hud.thumb = t; hud.invalidate(); } });
+                main.post(new Runnable() { @Override public void run() { last = u; lastType = "image/jpeg"; hud.thumb = t; hud.invalidate(); } });
             } catch (final Throwable e) { failed(e); }
         } });
     }

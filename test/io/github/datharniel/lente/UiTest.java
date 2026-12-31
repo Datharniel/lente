@@ -9,7 +9,9 @@ public class UiTest {
     static Lens lens(String id, float ratio, float focal, float sensorW, float minFocus) {
         Lens l = new Lens(); l.physicalId = id; l.ratio = ratio; l.focalMm = focal; l.sensorWidthMm = sensorW; l.minFocus = minFocus;
         l.focusCalibrated = true; l.evMin = -24; l.evMax = 24; l.evStep = 1 / 6f; l.isoMin = 50; l.isoMax = 6400; l.timeMin = 20000; l.timeMax = 8000000000L; l.raw = true;
-        l.zoomMin = ratio; l.zoomMax = id == null ? 8 : ratio * 4; return l;
+        l.zoomMin = ratio; l.zoomMax = id == null ? 8 : ratio * 4;
+        for (int h : new int[]{2160, 1080}) for (int fps : new int[]{30, 60, 24}) l.videoModes.add(new int[]{h * 16 / 9, h, fps});
+        if (id == null) l.forVideo(.5f, 20); else l.forVideo(ratio, ratio); return l;
     }
     static class H implements Hud.Host {
         String last = ""; Settings s;
@@ -40,7 +42,7 @@ public class UiTest {
     static void shot(Hud h, boolean macro, String file) throws Exception {
         BufferedImage i = new BufferedImage(h.getWidth(), h.getHeight(), BufferedImage.TYPE_INT_ARGB);
         int w = (int) h.view.width(), vh = (int) h.view.height();
-        BufferedImage sc = scene(w, vh, macro); i.createGraphics().drawImage(sc, 0, (int) h.view.top, null);
+        BufferedImage sc = scene(w, vh, macro); i.createGraphics().drawImage(sc, (int) h.view.left, (int) h.view.top, null);
         if (h.s.peaking) {
             BufferedImage sm = new BufferedImage(360, 480, 2); Graphics2D g = sm.createGraphics(); g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR); g.drawImage(sc, 0, 0, 360, 480, null);
             int[] px = sm.getRGB(0, 0, 360, 480, null, 0, 360), o = new int[px.length]; Peaking.run(px, 360, 480, 0xFF5C39, o);
@@ -52,7 +54,7 @@ public class UiTest {
     }
 
     static void phone(String name, int w, int h, float density, int insetTop, java.util.List<Lens> ls, String chips, boolean macroMain) throws Exception {
-        ls = new ArrayList<>(ls); Lens fr = lens(null, 1, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.zoomMax = 4; ls.add(fr);
+        ls = new ArrayList<>(ls); Lens fr = lens(null, 1, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.zoomMax = 4; fr.forVideo(1, 4); ls.add(fr);
         Settings s = new Settings(); s.build(ls);
         StringBuilder b = new StringBuilder(); for (Settings.Chip c : s.chips) b.append(c.label).append(' ');
         ok(b.toString().trim().equals(chips), name + " chips: " + b);
@@ -62,7 +64,7 @@ public class UiTest {
         float d = density, chipsY = f(hud, "chipsY"), tabs = f(hud, "tabsY"), ruler = f(hud, "rulerY"), val = f(hud, "valueY"), sh = f(hud, "shutterY"), bar = f(hud, "barY");
         ok(hud.view.top >= bar + 20 * d, name + " barra tapa o visor"); ok(val - 14 * d >= hud.view.bottom, name + " valor tapa o visor");
         ok(sh + 38 * d <= h - 24 * d, name + " obturador fora do ecrã " + (h - 24 * d - sh) / d); ok(tabs + 20 * d < sh - 38 * d, name + " separadores tocam no obturador");
-        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .29f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .82f, sh); ok(host.last.equals("toggle14"), "virar"); tap(hud, w * .12f, sh); ok(host.last.equals("thumb"), "miniatura");
+        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .29f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .71f, sh); ok(host.last.equals("toggle15"), "vídeo"); tap(hud, w * .88f, sh); ok(host.last.equals("toggle14"), "virar"); tap(hud, w * .12f, sh); ok(host.last.equals("thumb"), "miniatura");
         for (int i = 0; i < 3; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
         tap(hud, w / 4f, hud.view.top + hud.view.height() / 4); ok(host.last.equals("focus 0.25 0.25"), "toque " + host.last);
         for (int i = 0; i < 6; i++) { tap(hud, 12 * d + (w - 24 * d) * (i + .5f) / 6, tabs); ok(s.tab == i, "tab " + i); }
@@ -70,9 +72,9 @@ public class UiTest {
         hud.onTouchEvent(new MotionEvent(0, w / 2f, sh)); hud.later.run(); ok(host.last.equals("bursttrue"), "rajada"); hud.onTouchEvent(new MotionEvent(1, w / 2f, sh)); ok(host.last.equals("burstfalse"), "fim da rajada " + host.last);
         // menu
         tap(hud, w * .9f, bar); ok(hud.sheet == Hud.SHEET_MENU, "menu"); float tw = (w - 56 * d) / 3;
-        for (int i = 0; i < 7; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + (5 + i)), "menu " + i + host.last); }
+        int[] item = {5, 6, 7, 8, 9, 10, 11, 18, 19}; for (int i = 0; i < 9; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + item[i]), "menu " + i + host.last); }
         s.grid = s.level = s.histogram = s.zebra = true; hud.update = "1.3.0"; hud.roll = 4; hud.histogram = Analysis.histogram(new int[]{0}); shot(hud, false, name + "-menu"); s.grid = s.level = s.histogram = s.zebra = false; hud.update = null;
-        tap(hud, w / 2f, hud.view.bottom - 60 * d); ok(hud.sheet == Hud.NONE, "fechar menu");
+        tap(hud, w / 2f, hud.view.bottom - 30 * d); ok(hud.sheet == Hud.NONE, "fechar menu");
         // memórias
         s.memories.clear(); s.memories.add(new String[]{"Flores", s.save()}); s.setPos(Settings.TIME, .3f); s.memories.add(new String[]{"Lua por cima do rio", s.save()});
         int iso = s.iso; long tn = s.timeNs; s.select(2); s.expAuto = true; ok(s.restore(s.memories.get(1)[1]) && !s.expAuto && s.iso == iso && s.timeNs == tn, "restaurar"); ok(s.restore(s.memories.get(0)[1]) && s.expAuto, "restaurar auto"); ok(!s.restore("x;1") && !s.restore(""), "memória estragada");
@@ -85,6 +87,16 @@ public class UiTest {
         s.light = 1; s.tab = 1; shot(hud, false, name + "-frente"); String fs = s.save(); ok(Settings.summary(fs).startsWith("Selfie"), "resumo"); s.flip(); ok(!s.front && s.lens == bk && s.chip == 3, "voltar"); ok(s.restore(fs) && s.lens.front, "memória da frente"); ok(s.restore(backSave) && s.lens == bk && !s.front, "memória de trás");
         ok(s.restore("1;true;0.0;1.0;true;10000000;100;0;0;0") && !s.front, "memória da 1.1.0"); s.light = 2; shot(hud, false, name + "-luz"); s.light = 0;
         ok(!s.restore("zzz;true;0.0;1.0;true;10000000;100;0;0;0;true") && !s.front && s.lens == bk || !s.front, "memória inválida não troca de câmara");
+        // vídeo
+        s.select(2); String photo = s.save(); s.setVideo(true); hud.relayout(w, h); StringBuilder vb = new StringBuilder(); for (Settings.Chip k : s.chips) vb.append(k.label).append(' ');
+        ok(vb.toString().trim().equals(chips), name + " chips de vídeo " + vb); ok(Math.abs(hud.view.width() / hud.view.height() - 9 / 16f) < .001 && hud.view.left > 0, "visor 16:9");
+        Lens vl = s.lens; for (Settings.Chip k : s.chips) if (!k.macro) ok(k.lens == vl, "mudar de lente a gravar não troca de sessão"); ok(s.chips.get(0).lens == vl == macroMain, "macro em vídeo");
+        ok(s.timeMax() <= 1e9 / 30 + 1 && Settings.videoLabel(s.videoMode()).equals("4K 30"), "modo"); String seen = ""; for (int i = 0; i < 6; i++) { s.nextVideoMode(); seen += Settings.videoLabel(s.videoMode()) + ","; } ok(seen.equals("4K 60,4K 24,1080p 30,1080p 60,1080p 24,4K 30,"), seen);
+        s.setPos(Settings.TIME, 1); ok(s.timeNs <= 1e9 / 30 + 1, "tempo em vídeo"); s.expAuto = true;
+        for (int i = 0; i < s.chips.size(); i++) { tap(hud, w / 2f + (i - (s.chips.size() - 1) / 2f) * 48 * d, f(hud, "chipsY")); ok(s.chip == i, "chip de vídeo " + i); ok(s.zoom >= s.lens.zoomMin && s.zoom <= s.lens.zoomMax, "zoom"); s.pos(Settings.ZOOM); s.setPos(Settings.ZOOM, .5f); }
+        s.select(2); s.tab = Settings.ZOOM; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle17"), "qualidade"); shot(hud, false, name + "-video"); String vs = s.save(); ok(Settings.summary(vs).startsWith("Vídeo"), "resumo de vídeo");
+        hud.recording = true; hud.recordedMs = 83000; hud.audio = .6f; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle16"), "pausa"); host.last = ""; tap(hud, w * .88f, f(hud, "shutterY")); tap(hud, w * .71f, f(hud, "shutterY")); ok(host.last.equals(""), "botões escondidos a gravar"); tap(hud, w / 2f, f(hud, "shutterY")); ok(host.last.equals("shutter"), "parar"); s.setPos(Settings.ZOOM, .3f); shot(hud, false, name + "-gravar"); hud.recording = false;
+        ok(s.flip() && s.lens.front && s.flip() && s.video, "frente em vídeo"); ok(s.restore(photo) && !s.video, "memória de foto"); ok(s.restore(vs) && s.video, "memória de vídeo"); s.setVideo(false); hud.relayout(w, h); ok(hud.view.left == 0 && s.lens != vl, "voltar às fotos");
         // pilha
         s.select(0); s.mode = Settings.STACK; s.tab = 0; float[] sp = s.stackPositions(); ok(sp.length >= 3 && sp.length <= 15 && sp[0] == 1 && sp[sp.length - 1] < 1, "pilha " + sp.length);
         tap(hud, w - 50 * d, val); ok(s.stackA == 1 && host.last.equals("toggle13"), "início"); s.setPos(0, .7f); tap(hud, w - 50 * d, val); sp = s.stackPositions(); ok(Math.abs(sp[sp.length - 1] - .7f) < 1e-3, "fim"); System.out.println(name + ": pilha de " + sp.length + " fotos");

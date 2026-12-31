@@ -33,6 +33,7 @@ final class Cam {
         void onLive();
         void onFocusDone(boolean ok);
         void onJpeg(byte[] data, float crop, String name);
+        void onVideoEnd(android.net.Uri video);
         void onRaw(Image raw, CameraCharacteristics ch, CaptureResult result, int exifOrientation, String name);
         void onCaptureEnd();
         /** Foto i de uma sequência acabada de chegar. */
@@ -103,6 +104,8 @@ final class Cam {
             Range<Float> z = Api.ZOOM_RANGE == null ? null : c.get(Api.ZOOM_RANGE);
             l.zoomMin = 1;
             l.zoomMax = z == null ? 1 : Math.min(4, z.getUpper());
+            videoModes(c, l);
+            l.forVideo(l.zoomMin, l.zoomMax);
             all.add(l);
         } catch (Exception e) { note("frente: " + e); }
         return all;
@@ -136,7 +139,12 @@ final class Cam {
                 all.add(l);
             } catch (Exception e) { note("física " + id + ": " + e); }
         }
-        for (Lens l : all) { l.cameraId = cameraId; l.flash = flash; }
+        videoModes(logical, m);
+        for (Lens l : all) {
+            l.cameraId = cameraId; l.flash = flash;
+            if (l != m) l.videoModes.addAll(m.videoModes);
+            if (l == m) l.forVideo(z == null ? 1 : z.getLower(), z == null ? 1 : Math.min(20, z.getUpper())); else l.forVideo(l.ratio, l.ratio);
+        }
         java.util.Collections.sort(all, new java.util.Comparator<Lens>() {
             @Override public int compare(Lens a, Lens b) { return Float.compare(a.ratio, b.ratio); }
         });
@@ -170,6 +178,33 @@ final class Cam {
         l.raw = has(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
                 CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW);
         return l;
+    }
+
+    /** 4K e 1080p, nos fps que a câmara garante. */
+    private void videoModes(CameraCharacteristics c, Lens l) {
+        StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] sizes = map == null ? null : map.getOutputSizes(android.media.MediaRecorder.class);
+        if (sizes == null) return;
+        for (int[] want : new int[][]{{3840, 2160}, {1920, 1080}}) for (Size z : sizes) {
+            if (z.getWidth() != want[0] || z.getHeight() != want[1]) continue;
+            long min = map.getOutputMinFrameDuration(android.media.MediaRecorder.class, z);
+            for (int fps : new int[]{30, 60, 24})
+                if (min <= 1.02e9 / fps && fpsRange(c, fps) != null) l.videoModes.add(new int[]{want[0], want[1], fps});
+            break;
+        }
+        note("vídeo: " + l.videoModes.size() + " modos");
+    }
+
+    /** Intervalo fixo; a 30 aceita-se um variável, que qualquer câmara tem. */
+    private static Range<Integer> fpsRange(CameraCharacteristics c, int fps) {
+        Range<Integer>[] all = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        Range<Integer> best = null;
+        if (all != null) for (Range<Integer> r : all) {
+            if (r.getUpper() != fps) continue;
+            if (r.getLower() == fps) return r;
+            if (fps == 30 && (best == null || r.getLower() > best.getLower())) best = r;
+        }
+        return best;
     }
 
     private static boolean has(int[] a, int v) {
@@ -210,6 +245,7 @@ final class Cam {
     }
 
     void stop() {
+        stopVideo();
         openGeneration++; generation++;
         opening = false; focusing = false; capturing = false; metering = false; metered = false; seq = null;
         if (session != null) { try { session.close(); } catch (Exception e) { note("fechar: " + e); } session = null; }
@@ -223,15 +259,107 @@ final class Cam {
         if (rawImage != null) { rawImage.close(); rawImage = null; }
         if (jpegReader != null) { jpegReader.close(); jpegReader = null; }
         if (rawReader != null) { rawReader.close(); rawReader = null; }
+        if (recordSurface != null) { recordSurface.release(); recordSurface = null; }
     }
 
     /** Nova sessão para a lente escolhida (ou quando se liga/desliga o RAW). */
     void configure() {
         if (device == null || texture == null || s.lens == null) return;
         if (!s.lens.cameraId.equals(logicalId)) { SurfaceTexture t = texture; stop(); start(t); return; }
+        stopVideo();
         lens = s.lens;
         regions = null; focusing = false; capturing = false; metering = false; metered = false; seq = null;
-        attempt(0);
+        if (s.video) attemptVideo(0); else attempt(0);
+    }
+
+    // ---- vídeo ----
+
+    private Surface recordSurface;
+    private Video recording;
+    private int[] recordMode;
+
+    private void attemptVideo(final int level) {
+        // Lente física, se for a macro; depois a lógica; por fim 1080p a 30.
+        final boolean phys = !lens.isMain();
+        int[] want = s.videoMode();
+        int step = phys ? level : level + 1;
+        if (want == null || step > 2) { out.onError("O vídeo não arrancou nesta lente"); return; }
+        usingPhysical = step == 0;
+        usingRaw = false;
+        s.systemZoom = !usingPhysical;
+        recordMode = step == 2 ? new int[]{1920, 1080, 30} : want;
+        final int gen = ++generation;
+        try {
+            if (session != null) { session.close(); session = null; }
+            closeReaders();
+            if (surface != null) surface.release();
+            String pid = usingPhysical ? lens.physicalId : null;
+            texture.setDefaultBufferSize(1920, 1080);
+            surface = new Surface(texture);
+            recordSurface = android.media.MediaCodec.createPersistentInputSurface();
+            Video.prime(context, recordSurface, recordMode);
+            List<Object> outs = new ArrayList<Object>();
+            outs.add(Api.output(surface, pid));
+            outs.add(Api.output(recordSurface, pid));
+            note("sessão de vídeo " + Settings.videoLabel(recordMode) + " física=" + usingPhysical);
+            Api.createSession(device, outs, new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession cs) {
+                    if (gen != generation || device == null) { cs.close(); return; }
+                    session = cs;
+                    try {
+                        preview = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                        preview.addTarget(surface);
+                        repeat();
+                        if (s.videoHeight != recordMode[1] || s.fps != recordMode[2]) note("gravo em " + Settings.videoLabel(recordMode));
+                        out.onReady();
+                    } catch (Exception e) { note("visor de vídeo: " + e); attemptVideo(level + 1); }
+                }
+                @Override public void onConfigureFailed(CameraCaptureSession cs) {
+                    if (gen != generation) return;
+                    note("combinação de vídeo recusada");
+                    attemptVideo(level + 1);
+                }
+            }, main);
+        } catch (Exception e) { note("sessão de vídeo: " + e); attemptVideo(level + 1); }
+    }
+
+    boolean isRecording() { return recording != null; }
+    String recordingMode() { return Settings.videoLabel(recordMode); }
+
+    boolean startVideo(boolean audio) {
+        if (recording != null || session == null || recordSurface == null || preview == null) return false;
+        Video v = null;
+        try {
+            final int gen = generation;
+            v = Video.prepare(context, recordSurface, recordMode, orientation(deviceRotation), audio, new Video.Ended() {
+                @Override public void onError(final String why) {
+                    main.post(new Runnable() { @Override public void run() { if (gen == generation) { note(why); stopVideo(); } } });
+                }
+            });
+            preview.addTarget(recordSurface);
+            repeat();
+            v.start();
+            recording = v;
+            return true;
+        } catch (Throwable e) {
+            note("gravar: " + e);
+            if (preview != null && recordSurface != null) preview.removeTarget(recordSurface);
+            update();
+            if (v != null) v.discard();
+            return false;
+        }
+    }
+
+    boolean pauseVideo(boolean on) { return recording != null && recording.pause(on); }
+    float audioLevel() { return recording == null ? 0 : recording.level(); }
+
+    void stopVideo() {
+        if (recording == null) return;
+        Video v = recording;
+        recording = null;
+        // Primeiro a câmara deixa de alimentar o gravador, depois fecha-se o ficheiro.
+        try { preview.removeTarget(recordSurface); repeat(); } catch (Exception e) { note("parar: " + e); }
+        out.onVideoEnd(v.stop());
     }
 
     private void attempt(final int level) {
@@ -332,24 +460,31 @@ final class Cam {
         } else if (focusing) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO);
         } else if (s.focusAuto) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            b.set(CaptureRequest.CONTROL_AF_MODE, s.video ? CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, s.focusPos * lens.minFocus);
         }
         b.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
         b.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
-        boolean flash = s.light == Settings.LIGHT_FLASH && lens.flash && seq == null;
+        boolean flash = s.light == Settings.LIGHT_FLASH && lens.flash && seq == null && !s.video;
         if (s.expAuto || !lens.manualExposure) {
             b.set(CaptureRequest.CONTROL_AE_MODE, flash ? CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CameraMetadata.CONTROL_AE_MODE_ON);
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, s.ev);
         } else {
-            double[] e = still ? new double[]{s.timeNs, s.iso}
+            double[] e = still || s.video ? new double[]{s.timeNs, s.iso}
                     : Optics.previewExposure(s.timeNs, s.iso, 66000000.0, lens.isoMax);
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, (long) e[0]);
             b.set(CaptureRequest.SENSOR_SENSITIVITY, (int) Math.round(e[1]));
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, (long) e[0]));
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(s.video ? 1000000000L / recordMode[2] : 33333333L, (long) e[0]));
+        }
+        if (s.video) {
+            Range<Integer> fr = fpsRange(logical, recordMode[2]);
+            if (fr != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fr);
+            // 2 = a estabilização também aparece no visor (Android 13+)
+            int[] modes = chars().get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, !s.stabilize ? 0 : has(modes, 2) ? 2 : has(modes, 1) ? 1 : 0);
         }
         // Numa sequência a luz e a cor não podem mudar entre fotos.
         b.set(CaptureRequest.CONTROL_AE_LOCK, seq != null && s.expAuto);

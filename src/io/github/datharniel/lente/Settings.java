@@ -44,6 +44,43 @@ final class Settings {
     private final List<Lens> all = new ArrayList<Lens>();
     private int backChip = -1;
 
+    /** Modo de vídeo. */
+    boolean video, stabilize = true, sound = true;
+    int videoHeight = 2160, fps = 30;
+
+    void setVideo(boolean on) {
+        if (video == on) return;
+        video = on;
+        fill();
+    }
+
+    /** O modo de vídeo escolhido, ou o mais parecido que a câmara tenha. */
+    int[] videoMode() {
+        int[] best = null;
+        int score = Integer.MAX_VALUE;
+        if (lens != null) for (int[] m : lens.videoModes) {
+            int k = (m[1] == videoHeight ? 0 : 1000) + Math.abs(m[2] - fps);
+            if (k < score) { score = k; best = m; }
+        }
+        return best;
+    }
+
+    void nextVideoMode() {
+        int[] now = videoMode();
+        if (now == null) return;
+        int[] n = lens.videoModes.get((lens.videoModes.indexOf(now) + 1) % lens.videoModes.size());
+        videoHeight = n[1]; fps = n[2];
+        timeNs = Math.max(lens.timeMin, Math.min(timeMax(), timeNs));
+    }
+
+    static String videoLabel(int[] m) { return m == null ? "" : (m[1] >= 2160 ? "4K" : m[1] + "p") + " " + m[2]; }
+
+    /** Em vídeo, a exposição não pode durar mais do que uma imagem. */
+    long timeMax() {
+        int[] m = video ? videoMode() : null;
+        return m == null ? lens.timeMax : Math.max(lens.timeMin + 1, Math.min(lens.timeMax, 1000000000L / m[2]));
+    }
+
     static final int PHOTO = 0, CLEAN = 1, STACK = 2;
     static final String[] MODES = {"Foto", "Limpa", "Pilha"};
     int mode = PHOTO;
@@ -84,6 +121,7 @@ final class Settings {
         List<Lens> lenses = new ArrayList<Lens>();
         for (Lens l : all) if (l.front == front) lenses.add(l);
         chips.clear();
+        if (video) { fillVideo(lenses); return; }
         Lens macro = Lens.bestMacro(lenses);
         if (macro != null) chips.add(new Chip("macro", macro, macro.isMain() ? Math.min(2, macro.zoomMax) : macro.ratio, true));
         boolean tele = false;
@@ -95,10 +133,34 @@ final class Settings {
                 if (!tele && !front && l.zoomMax >= 4) chips.add(new Chip("4", l, 4, false));
             }
         }
+        choose();
+    }
+
+    /** Tudo na mesma câmara lógica, exceto a macro quando é outra lente: essa fica presa e sem zoom. */
+    private void fillVideo(List<Lens> lenses) {
+        Lens v = null;
+        for (Lens l : lenses) if (l.isMain()) v = l.video;
+        if (v == null) return;
+        Lens macro = Lens.bestMacro(lenses);
+        if (macro != null) chips.add(macro.isMain() ? new Chip("macro", v, Math.min(2, v.zoomMax), true) : new Chip("macro", macro.video, macro.ratio, true));
+        boolean tele = false;
+        for (Lens l : lenses) if (l.ratio > 2.6f) tele = true;
+        for (Lens l : lenses) {
+            float z = Optics.clamp(l.ratio, v.zoomMin, v.zoomMax);
+            if (l.isMain() || Math.abs(z / l.ratio - 1) < 0.35f) chips.add(new Chip(Optics.zoomLabel(l.ratio), v, z, false));
+            if (l.isMain()) {
+                if (v.zoomMax >= 2) chips.add(new Chip("2", v, 2, false));
+                if (!tele && !front && v.zoomMax >= 4) chips.add(new Chip("4", v, 4, false));
+            }
+        }
+        choose();
+    }
+
+    private void choose() {
         if (chip < 0 || chip >= chips.size()) {
             for (int i = 0; i < chips.size(); i++) {
                 Chip c = chips.get(i);
-                if (!c.macro && c.lens.isMain()) { select(i); break; }
+                if (!c.macro && c.lens.isMain() && c.label.equals("1")) { select(i); break; }
             }
         } else select(chip);
     }
@@ -116,7 +178,7 @@ final class Settings {
             focusAuto = true;
         }
         ev = Math.max(lens.evMin, Math.min(lens.evMax, ev));
-        timeNs = Math.max(lens.timeMin, Math.min(lens.timeMax, timeNs));
+        timeNs = Math.max(lens.timeMin, Math.min(timeMax(), timeNs));
         iso = Math.max(lens.isoMin, Math.min(lens.isoMax, iso));
     }
 
@@ -149,7 +211,7 @@ final class Settings {
 
     String save() {
         Chip c = chips.get(chip);
-        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front;
+        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front + ";" + video;
     }
 
     boolean restore(String data) {
@@ -157,10 +219,11 @@ final class Settings {
             String[] v = data.split(";");
             int to = -1;
             boolean f = v.length > 10 && Boolean.parseBoolean(v[10]);
-            boolean was = front;
-            if (f != front && !flip()) return false;
+            boolean was = front, wasVideo = video;
+            setVideo(v.length > 11 && Boolean.parseBoolean(v[11]));
+            if (f != front && !flip()) { setVideo(wasVideo); return false; }
             for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(v[0])) to = i;
-            if (to < 0) { undo(was); return false; }
+            if (to < 0) { undo(was); setVideo(wasVideo); return false; }
             boolean fa = Boolean.parseBoolean(v[1]), ea = Boolean.parseBoolean(v[4]);
             float fp = Float.parseFloat(v[2]), z = Float.parseFloat(v[3]);
             long t = Long.parseLong(v[5]);
@@ -169,7 +232,7 @@ final class Settings {
             focusAuto = fa || lens.minFocus <= 0; focusPos = Optics.clamp(fp, 0, 1);
             zoom = Optics.clamp(z, lens.zoomMin, lens.zoomMax);
             expAuto = ea || !lens.manualExposure;
-            timeNs = Math.max(lens.timeMin, Math.min(lens.timeMax, t));
+            timeNs = Math.max(lens.timeMin, Math.min(timeMax(), t));
             iso = Math.max(lens.isoMin, Math.min(lens.isoMax, is));
             ev = Math.max(lens.evMin, Math.min(lens.evMax, e));
             wb = Math.max(0, Math.min(WB_NAMES.length - 1, w));
@@ -184,6 +247,7 @@ final class Settings {
     static String summary(String data) {
         String[] v = data.split(";");
         if (v.length < 10) return "";
+        if (v.length > 11 && Boolean.parseBoolean(v[11])) return "Vídeo · " + (v[0].equals("macro") ? "macro" : v[0] + "×");
         if (v.length > 10 && Boolean.parseBoolean(v[10])) return "Selfie · " + v[0] + "×";
         String z = v[0].equals("macro") ? "Macro" : v[0] + "×";
         return Boolean.parseBoolean(v[4]) ? z + (Boolean.parseBoolean(v[1]) ? " · auto" : " · foco manual")
@@ -197,7 +261,7 @@ final class Settings {
         switch (p) {
             case FOCUS: return 100;
             case ZOOM: return 60;
-            case TIME: return Optics.thirds(lens.timeMin, lens.timeMax);
+            case TIME: return Optics.thirds(lens.timeMin, timeMax());
             case ISO: return Optics.thirds(lens.isoMin, lens.isoMax);
             case EV: return Math.max(1, lens.evMax - lens.evMin);
             default: return WB_NAMES.length - 1;
@@ -207,6 +271,7 @@ final class Settings {
     boolean enabled(int p) {
         if (lens == null) return false;
         if (p == FOCUS) return lens.minFocus > 0;
+        if (p == ZOOM) return lens.zoomMax > lens.zoomMin * 1.01f;
         if (p == TIME || p == ISO) return lens.manualExposure;
         if (p == EV) return expAuto && lens.evMax > lens.evMin;
         return true;
@@ -217,7 +282,7 @@ final class Settings {
         switch (p) {
             case FOCUS: return focusAuto ? liveFocusPos : focusPos;
             case ZOOM: return Optics.logPos(zoom, lens.zoomMin, lens.zoomMax);
-            case TIME: return Optics.logPos(expAuto ? liveTimeNs : timeNs, lens.timeMin, lens.timeMax);
+            case TIME: return Optics.logPos(expAuto ? liveTimeNs : timeNs, lens.timeMin, timeMax());
             case ISO: return Optics.logPos(expAuto ? liveIso : iso, lens.isoMin, lens.isoMax);
             case EV: return lens.evMax > lens.evMin ? (ev - lens.evMin) / (float) (lens.evMax - lens.evMin) : 0.5f;
             default: return wb / (float) (WB_NAMES.length - 1);
@@ -230,7 +295,7 @@ final class Settings {
         switch (p) {
             case FOCUS: focusAuto = false; focusPos = pos; break;
             case ZOOM: zoom = (float) Optics.logValue(pos, lens.zoomMin, lens.zoomMax); break;
-            case TIME: goManualExposure(); timeNs = (long) Optics.logValue(Optics.snap(pos, steps(TIME)), lens.timeMin, lens.timeMax); break;
+            case TIME: goManualExposure(); timeNs = (long) Optics.logValue(Optics.snap(pos, steps(TIME)), lens.timeMin, timeMax()); break;
             case ISO: goManualExposure(); iso = (int) Math.round(Optics.logValue(Optics.snap(pos, steps(ISO)), lens.isoMin, lens.isoMax)); break;
             case EV: ev = lens.evMin + Math.round(pos * (lens.evMax - lens.evMin)); break;
             default: wb = Math.round(pos * (WB_NAMES.length - 1));
@@ -241,7 +306,7 @@ final class Settings {
     private void goManualExposure() {
         if (!expAuto) return;
         expAuto = false;
-        timeNs = Math.max(lens.timeMin, Math.min(lens.timeMax, liveTimeNs));
+        timeNs = Math.max(lens.timeMin, Math.min(timeMax(), liveTimeNs));
         iso = Math.max(lens.isoMin, Math.min(lens.isoMax, liveIso));
     }
 
@@ -292,7 +357,7 @@ final class Settings {
         switch (p) {
             case FOCUS: return Optics.focusLabel(pos, lens.minFocus, lens.focusCalibrated);
             case ZOOM: return Optics.zoomLabel((float) Optics.logValue(pos, lens.zoomMin, lens.zoomMax));
-            case TIME: return Optics.timeLabel((long) Optics.logValue(pos, lens.timeMin, lens.timeMax));
+            case TIME: return Optics.timeLabel((long) Optics.logValue(pos, lens.timeMin, timeMax()));
             case ISO: return String.valueOf(Math.round(Optics.logValue(pos, lens.isoMin, lens.isoMax)));
             case EV: {
                 float v = (lens.evMin + Math.round(pos * (lens.evMax - lens.evMin))) * lens.evStep;
