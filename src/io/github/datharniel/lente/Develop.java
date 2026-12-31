@@ -35,6 +35,7 @@ final class Develop {
         float[] u = new float[hw * hh], v = new float[hw * hh];
         final char[] l0 = luma;
         final float[] u0 = u, v0 = v;
+        final float biasL = bias * (m.wb[0] + 2 * m.wb[1] + m.wb[2]) / 4, residual = residual(in);
         final float br = bias * m.wb[0], bg = bias * m.wb[1], bb = bias * m.wb[2];
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int a, int z) {
             for (int y = a; y < z; y++) for (int x = 0, i = y * w; x < w; x++, i++) {
@@ -58,8 +59,16 @@ final class Develop {
         if (look.luma > 0) {
             char[] a = luma, b = new char[luma.length];
             int steps = 0;
-            for (int step = 1; step <= (sigmaL * residual(in) > 0.006f ? 8 : 4); step *= 2) {
-                luma(a, b, w, h, step, in.grain, (w + 1) / 2, sigmaL, look.luma * (step == 1 ? 1 : 0.8f));
+            // Nas sombras em que o sinal mal se distingue do grão, o filtro aperta: ali não há detalhe a perder.
+            float[] weak = Fusion.blur2(half, hw, hh, 2);
+            for (int i = 0; i < weak.length; i++) {
+                float n = (in.grain[(i / hw) * ((w + 1) / 2) + i % hw] & 255) / 100f + 0.01f, l = Math.max(1e-3f, weak[i]);
+                float snr = Math.max(0, l * l - biasL) / (2 * l * sigmaL * n);
+                weak[i] = Math.max(0, Math.min(1, 1 - snr / 9));
+            }
+            weak = Fusion.blur2(weak, hw, hh, 2);
+            for (int step = 1; step <= 16; step *= 2) {
+                luma(a, b, w, h, step, in.grain, (w + 1) / 2, sigmaL, look.luma * (step == 1 ? 1 : step <= 4 ? 0.8f : sigmaL * residual > 0.006f && step == 8 ? 0.8f : 0), weak, hw, hh);
                 char[] t = a; a = b; b = t; steps++;
             }
             luma = a;
@@ -154,12 +163,16 @@ final class Develop {
 
     private static float sq(float x) { return x * x; }
 
-    private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength) throws Exception {
+    private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength,
+                             final float[] weak, final int hw, final int hh) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f + 0.01f;
-                float k2 = 1 / sq(2.4f * sigma * n * SCALE / (step == 1 ? 1 : step == 2 ? 1.6f : step == 4 ? 2.6f : 4) + 1);
+                float d0 = weak[Math.min(hh - 1, y >> 1) * hw + Math.min(hw - 1, x >> 1)], amount = strength + (1 - strength) * d0;
+                if (amount <= 0.01f) { out[i] = l[i]; continue; }
+                float fall = step == 1 ? 1 : step == 2 ? 1.6f : step == 4 ? 2.6f : 4;
+                float k2 = 1 / sq((2.4f + 0.5f * d0) * sigma * n * SCALE / (fall + (1.3f - fall) * d0) + 1);
                 float c = l[i], sw = 4, s = 4 * c;
                 for (int j = -1; j <= 1; j++) {
                     int yy = y + j * step;
@@ -173,7 +186,7 @@ final class Develop {
                         sw += f; s += f * v;
                     }
                 }
-                out[i] = (char) (c + (s / sw - c) * strength + 0.5f);
+                out[i] = (char) (c + (s / sw - c) * amount + 0.5f);
             }
         } });
     }

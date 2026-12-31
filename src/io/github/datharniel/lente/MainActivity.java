@@ -84,6 +84,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gravity == null) gravity = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        gyro = sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
 
         FrameLayout root = new FrameLayout(this);
         texture = new TextureView(this);
@@ -318,10 +319,11 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 stopCountdown();
                 s.mode = (s.mode + 1) % 3;
                 if (cam.modeChanged()) hud.switching(true);
+                listenLevel();
                 if (s.mode == Settings.STACK) {
                     if (s.lens != null && s.lens.minFocus <= 0) hud.showToast("Esta lente tem foco fixo: a pilha não funciona");
                     else { s.tab = Settings.FOCUS; hud.showToast("Foca o ponto mais próximo e marca o início"); }
-                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias fotos RAW: menos grão, mais detalhe" : "Foto normal. Prende o botão para rajada");
+                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias RAW. Num tripé, faz exposições longas" : "Foto normal. Prende o botão para rajada");
                 break;
             case Hud.T_RAW:
                 if (s.lens != null && !s.lens.raw && !s.raw) { hud.showToast("Esta lente não dá RAW"); break; }
@@ -346,6 +348,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud.histogram = null;
         hud.relayout(hud.getWidth(), hud.getHeight());
         placeTexture();
+        listenLevel();
         changed(before, wasMacro);
         if (s.video && s.sound && !micAllowed() && !micAsked) askMic();
     }
@@ -416,9 +419,14 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onShutter() {
         if (countdown > 0) { stopCountdown(); return; }
-        if (hud.busy) return;
+        if (hud.busy) {
+            if (hud.shotProgress >= 0 && cam.finishRaw()) hud.showToast("Acabo com as que já tenho");
+            return;
+        }
         if (cam.isRecording()) { toggleVideo(); return; }
-        if (s.timer > 0) { countdown = s.timer; main.post(count); } else shoot();
+        // No tripé, dois segundos para o toque no ecrã deixar de abanar o telemóvel.
+        int wait = s.timer > 0 ? s.timer : tripodNow() && cam.canMergeRaw() ? 2 : 0;
+        if (wait > 0) { countdown = wait; main.post(count); } else shoot();
     }
 
     private final Runnable count = new Runnable() {
@@ -462,9 +470,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
             boolean stack = s.mode == Settings.STACK;
             if (stack && s.stackPositions() == null) { hud.showToast("Esta lente tem foco fixo: a pilha não funciona"); return; }
-            boolean started = !stack && cam.canMergeRaw() && cam.rawSequence(brightSpots() ? 4 : 2);
+            boolean started = !stack && cam.canMergeRaw() && cam.rawSequence(brightSpots() ? 4 : 2, tripodNow());
             if (started) lastRaw = null;
-            if (started || cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast("Segura firme"); hud.invalidate(); }
+            if (started || cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast(started && tripodNow() ? "Tripé: " + cam.planned[2] + " fotos de " + Optics.timeLabel(cam.planned[0]) + ". Toca para acabar antes" : "Segura firme"); hud.invalidate(); }
             return;
         }
         if (cam.capture()) {
@@ -658,6 +666,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         boolean was = s.isMacro(), video = s.video;
         if (!s.restore(s.memories.get(i)[1])) { hud.showToast("Esta memória é de outra lente"); return; }
         onTick();
+        listenLevel();
         if (s.video != video) modeChanged(before, was); else { changed(before, was); if (s.lens == before && cam.modeChanged()) hud.switching(true); }
         hud.showToast(s.memories.get(i)[0]);
     }
@@ -715,12 +724,36 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     private void listenLevel() {
         sensors.unregisterListener(this);
+        shake = 1;
+        steadyAt = 0;
+        hud.tripod = false;
+        if (gyro != null && resumed && s.mode == Settings.CLEAN && !s.video) sensors.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
         if (s.level && gravity != null && resumed) sensors.registerListener(this, gravity, SensorManager.SENSOR_DELAY_UI);
     }
 
     private final float[] g = new float[3];
     @Override public void onAccuracyChanged(Sensor sensor, int a) {}
+    private Sensor gyro;
+    /** Rotação recente (rad/s, com memória curta) e último instante em que o telemóvel esteve parado. */
+    private float shake = 1;
+    private long steadyAt;
+
+    /** Parado há pouco (o toque no botão abana sempre um bocadinho) e com falta de luz. */
+    private boolean tripodNow() {
+        return s.mode == Settings.CLEAN && !s.video && s.expAuto && s.light != Settings.LIGHT_TORCH && steadyAt > 0
+                && android.os.SystemClock.uptimeMillis() - steadyAt < 1200 && Optics.dim(s.liveTimeNs, s.liveIso);
+    }
+
     @Override public void onSensorChanged(SensorEvent e) {
+        if (e.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
+            float w = (float) Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
+            // Sobe logo com um abanão e desce devagar: só um segundo e tal de sossego conta como parado.
+            shake = w > shake ? w : shake * 0.965f + w * 0.035f;
+            if (shake < 0.012f) steadyAt = android.os.SystemClock.uptimeMillis();
+            boolean t = tripodNow();
+            if (t != hud.tripod) { hud.tripod = t; hud.invalidate(); }
+            return;
+        }
         for (int i = 0; i < 3; i++) g[i] += (e.values[i] - g[i]) * 0.35f;
         hud.flat = Math.abs(g[2]) > (hud.flat ? 8.2f : 8.8f);
         hud.flatX = g[0] / 9.81f;

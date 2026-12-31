@@ -55,6 +55,8 @@ final class Hud extends View {
     /** Progresso da captura (à volta do obturador) e da junção (à volta da miniatura), -1 = nada. */
     float shotProgress = -1, joinProgress = -1;
     int burst;
+    /** Parado e com pouca luz: a Limpa vai usar exposições longas. */
+    boolean tripod;
     boolean recording, paused;
     long recordedMs;
     float audio;
@@ -716,7 +718,7 @@ final class Hud extends View {
         c.drawCircle(rx, y - 7 * d, rad, p);
         c.save(); c.rotate(angle, rx, y - 7 * d); icon(c, T_MODE, rx, y - 7 * d, s.mode != Settings.PHOTO ? DARK : WHITE); c.restore();
         p.setTextAlign(Paint.Align.CENTER);
-        text(c, Settings.MODES[s.mode], rx, y + 27 * d, 12, s.mode != Settings.PHOTO ? accent : 0xFFB4BBB6, medium, false);
+        text(c, s.mode == Settings.CLEAN && tripod ? "Tripé" : Settings.MODES[s.mode], rx, y + 27 * d, 12, s.mode != Settings.PHOTO ? accent : 0xFFB4BBB6, medium, false);
     }
 
     // ---- toques ----

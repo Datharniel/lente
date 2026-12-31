@@ -8,6 +8,8 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
+[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.5.0, com noite em tripé.
+
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
@@ -42,6 +44,8 @@ A app liga-se apenas ao GitHub, para procurar e descarregar versões novas. As f
 ## Motor RAW
 
 A Limpa trabalha com o que o sensor vê, e não com JPEGs. Tira uma foto normal e até 12 RAW com menos ISO, para as luzes não rebentarem. Alinha-as, deixa de fora o que se mexeu e junta as amostras de cor diretamente (`RawFusion.java`); depois tira o grão que sobra, equilibra luzes e sombras e afia (`Develop.java`). Com zoom, a tremura da mão recupera detalhe entre píxeis. Se o RAW não corresponder à foto normal, fica a normal.
+
+A partir da 1.5.0, com o telemóvel parado e pouca luz, a Limpa passa a **Tripé**: até 12 exposições longas, de até 4 s cada, com ISO baixo. Tocar no obturador acaba antes, com as que já houver.
 
 Com o RAW ligado, guarda também um DNG de 16 bits já junto. Amostra RAW, no menu, prepara depois de uma Limpa uma amostra (recortes RAW e metadados, sem localização) para afinar o motor.
 

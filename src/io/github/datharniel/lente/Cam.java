@@ -714,9 +714,23 @@ final class Cam {
         long since;
         final List<byte[]> frames = new ArrayList<byte[]>();
         RawBurst raw;
+        /** Quanto esperar pela foto seguinte antes de desistir, em ms. */
+        long patience = 5000;
     }
 
     private Seq seq;
+
+    /** Exposição da última sequência RAW: {tempo, ISO, fotos}. */
+    long[] planned;
+
+    /** Acaba já uma sequência RAW longa, com as fotos que houver; false se ainda forem poucas. */
+    boolean finishRaw() {
+        final Seq q = seq;
+        if (q == null || q.type != RAW_MERGE || q.raw.count() < 3 || q.frames.isEmpty()) return false;
+        try { session.abortCaptures(); } catch (Exception e) { note("acabar: " + e); }
+        main.postDelayed(new Runnable() { @Override public void run() { if (seq == q) endSequence(); } }, 400);
+        return true;
+    }
 
     private void dropSequence() {
         if (seq != null && seq.raw != null) seq.raw.close();
@@ -759,18 +773,17 @@ final class Cam {
      * Uma foto normal e a seguir uma sequência RAW com o mesmo tempo mas menos ISO: o grão é quase igual e as luzes
      * fortes deixam de rebentar. headroom = quantas vezes menos.
      */
-    boolean rawSequence(int headroom) {
+    boolean rawSequence(int headroom, boolean steady) {
         if (session == null || jpegReader == null || capturing || focusing || !canMergeRaw()) return false;
-        long t = s.expAuto ? s.liveTimeNs : s.timeNs;
-        int iso = s.expAuto ? s.liveIso : s.iso;
-        if (s.expAuto) {
-            double want = (double) iso / headroom;
-            iso = (int) Math.max(lens.isoMin, want);
-            if (want < iso) t = Math.max(lens.timeMin, (long) (t * want / iso));
-        }
-        int n = t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4;
+        // Com exposição manual respeita-se à letra o que a pessoa escolheu.
+        long[] plan = s.expAuto ? Optics.plan(s.liveTimeNs, s.liveIso, lens.isoMin, lens.isoMax, lens.timeMin, lens.timeMax, headroom, steady)
+                : Optics.plan(s.timeNs, s.iso, 1, lens.isoMax, lens.timeMin, lens.timeMax, 1, false);
+        final long t = plan[0];
+        final int iso = (int) plan[1], n = (int) plan[2];
         Seq q = new Seq();
         q.type = RAW_MERGE;
+        q.patience = 6000 + 4 * t / 1000000L;
+        planned = plan;
         q.name = Saver.name();
         q.total = n + 1;
         try {
@@ -813,7 +826,7 @@ final class Cam {
                     advance();
                 }
             }, main);
-            note("raw: " + n + " fotos, t=" + t + " iso=" + iso + " folga=" + headroom);
+            note("raw: " + n + " fotos, t=" + t + " iso=" + iso + " folga=" + headroom + " parado=" + steady);
             watch(q, 0);
             return true;
         } catch (Exception e) {
@@ -915,12 +928,12 @@ final class Cam {
 
     /** Se a câmara deixar de responder a meio, aproveita-se o que já chegou. */
     private void watch(final Seq q, final int before) {
-        long t = s.expAuto ? 200 : s.timeNs / 1000000L;
+        long t = q.type == RAW_MERGE || s.expAuto ? 200 : s.timeNs / 1000000L;
         main.postDelayed(new Runnable() { @Override public void run() {
             if (seq != q) return;
             int now = q.got + q.failed;
             if (now == before) { note("sequência parou em " + now); endSequence(); } else watch(q, now);
-        } }, 5000 + 3 * t);
+        } }, q.patience + 3 * t);
     }
 
     private void finishShot() {

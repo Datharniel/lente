@@ -140,6 +140,10 @@ public class UiTest {
         float[] q = Optics.viewToSensor(0.25f, 0.1f, 90); ok(q[0] == .1f && q[1] == .75f, "sensor");
         ok(Optics.newer("1.2.0", "1.1.9") && Optics.newer("1.10.0", "1.9.0") && !Optics.newer("1.1.0", "1.1.0") && !Optics.newer("1.0", "1.0.1"), "versões");
         int[] zb = new int[240]; Analysis.zebra(new int[]{0xFFFFFFFF, 0xFF808080}, 2, zb); ok(zb[0] != 0 && zb[1] == 0, "zebras");
+        // exposição das sequências RAW, com os limites reais do Pixel 8a
+        long[] pl = Optics.plan(29987432L, 416, 50, 9846, 59896, 8000000000L, 4, false); ok(pl[0] == 29987432L && pl[1] == 104 && pl[2] == 12, "à mão"); pl = Optics.plan(1000000L, 50, 50, 9846, 59896, 8000000000L, 4, false); ok(pl[1] == 50 && pl[0] == 250000L, "sol: menos tempo");
+        pl = Optics.plan(66000000L, 3200, 50, 9846, 59896, 8000000000L, 2, true); System.out.printf("tripe: %.2f s ISO %d x%d%n", pl[0] / 1e9, pl[1], pl[2]); ok(pl[0] > 2e9 && pl[0] <= 4e9 && pl[1] == 50 && Math.abs(pl[0] / 1e9 * pl[1] * 2 / (3200 * .066) - 1) < .02 && pl[2] >= 6 && pl[2] * pl[0] < 40e9, "tripé");
+        pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 8000000000L, 2, true); ok(pl[0] == 4000000000L && pl[1] > 400 && pl[1] < 600, "noite cerrada " + pl[1]); pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 1000007525L, 2, true); ok(pl[0] <= 1000007525L, "limite da lente"); ok(Optics.dim(30000000L, 416) && !Optics.dim(1000000L, 100), "pouca luz");
         System.out.println(checks + " verificações OK");
     }
 }

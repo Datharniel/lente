@@ -56,6 +56,28 @@ final class Optics {
         return s.replace('.', ',');
     }
 
+    /** Só compensa expor longamente se à mão já faltar luz: abaixo de 1/50 s a ISO 100. */
+    static boolean dim(long timeNs, int iso) { return iso * (timeNs / 1e9) > 2; }
+
+    /**
+     * Exposição de uma sequência RAW: {tempo, ISO, número de fotos}. À mão, o mesmo tempo com menos ISO; parado, ISO
+     * baixo e tempo longo, até 4 s por foto e cerca de 24 s no total. headroom = folga para as luzes fortes.
+     */
+    static long[] plan(long timeNs, int iso, int isoMin, int isoMax, long timeMin, long timeMax, int headroom, boolean steady) {
+        double light = iso * (timeNs / 1e9);
+        if (steady) {
+            boolean dark = iso >= isoMax * 0.7;   // o automático já não chegava: dá-se mais luz do que ele pedia
+            double want = dark ? light * 3 : light / headroom, limit = Math.min(4, timeMax / 1e9);
+            double t = Math.max(timeMin / 1e9, Math.min(limit, want / isoMin));
+            long i = Math.max(isoMin, Math.min(isoMax, Math.round(want / t)));
+            return new long[]{(long) (t * 1e9), i, Math.max(6, Math.min(12, Math.round(24 / t)))};
+        }
+        double want = (double) iso / headroom;
+        long i = (long) Math.max(isoMin, want), t = timeNs;
+        if (want < i) t = Math.max(timeMin, (long) (t * want / i));
+        return new long[]{t, i, t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4};
+    }
+
     /** Como viewToSensor, para um visor que pode estar espelhado (câmara da frente). */
     static float[] viewToSensor(float u, float v, int sensorOrientation, boolean mirrored) {
         return viewToSensor(mirrored ? 1 - u : u, v, sensorOrientation);
