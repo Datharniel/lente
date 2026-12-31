@@ -67,6 +67,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         s.peaking = p.getBoolean("peaking", false);
         s.raw = p.getBoolean("raw", false);
         s.level = p.getBoolean("level", false);
+        s.light = p.getBoolean("flash", false) ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF;
         s.histogram = p.getBoolean("histogram", false);
         s.zebra = p.getBoolean("zebra", false);
         for (int i = 0; i < Settings.MAX_MEMORIES && p.contains("mem" + i); i++)
@@ -142,10 +143,12 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud.shotProgress = -1;
         stopCountdown();
         hud.busy = false;
-        s.torch = false;
+        if (s.light == Settings.LIGHT_TORCH) s.light = Settings.LIGHT_OFF;
+        main.removeCallbacks(lit);
+        screenFlash(false);
         cam.stop();
         SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
-        e.putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
+        e.putBoolean("flash", s.light == Settings.LIGHT_FLASH).putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
                 .putBoolean("histogram", s.histogram).putBoolean("zebra", s.zebra)
                 .putBoolean("peaking", s.isMacro() ? peakingBeforeMacro : s.peaking).apply();
         super.onPause();
@@ -234,7 +237,22 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         if (hud.busy) return;
         onTick();
         switch (which) {
-            case Hud.T_TORCH: s.torch = !s.torch; cam.update(); hud.showToast(s.torch ? "Luz ligada" : "Luz desligada"); break;
+            case Hud.T_TORCH:
+                s.light = s.front ? (s.light == Settings.LIGHT_OFF ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF) : (s.light + 1) % 3;
+                cam.update();
+                hud.showToast(s.light == Settings.LIGHT_OFF ? "Flash desligado" : s.light == Settings.LIGHT_TORCH ? "Luz contínua"
+                        : s.front ? "Flash com o ecrã" : s.mode == Settings.PHOTO ? "Flash ligado" : "O flash só dispara em Foto. Aqui usa a luz contínua");
+                break;
+            case Hud.T_FLIP: {
+                Lens before = s.lens;
+                boolean was = s.isMacro();
+                stopCountdown();
+                if (!s.flip()) break;
+                if (s.front && s.light == Settings.LIGHT_TORCH) s.light = Settings.LIGHT_OFF;
+                hud.peakBitmap = null;
+                changed(before, was);
+                break;
+            }
             case Hud.T_GRID: s.grid = !s.grid; hud.showToast(s.grid ? "Grelha ligada" : "Grelha desligada"); break;
             case Hud.T_PEAK: s.peaking = !s.peaking; peakingBeforeMacro = s.peaking; hud.showToast(s.peaking ? "Contornos de foco ligados" : "Contornos de foco desligados"); break;
             case Hud.T_LOUPE: s.loupe = !s.loupe; scaleView(); hud.showToast(s.loupe ? "Lupa ligada (só no visor)" : "Lupa desligada"); break;
@@ -299,7 +317,29 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     private void stopCountdown() { main.removeCallbacks(count); countdown = 0; hud.countdown = 0; hud.invalidate(); }
 
+    private void screenFlash(boolean on) {
+        if (hud.screenFlash == on) return;
+        hud.screenFlash = on;
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.screenBrightness = on ? 1 : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(p);
+        hud.invalidate();
+    }
+
+    private final Runnable lit = new Runnable() {
+        @Override public void run() { hud.busy = false; take(); if (!hud.busy) screenFlash(false); }
+    };
+
     private void shoot() {
+        if (s.front && s.light == Settings.LIGHT_FLASH && !joining) {
+            // O ecrã acende e a exposição tem tempo de se adaptar.
+            hud.busy = true;
+            screenFlash(true);
+            main.postDelayed(lit, 750);
+        } else take();
+    }
+
+    private void take() {
         if (s.mode != Settings.PHOTO) {
             if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
             boolean stack = s.mode == Settings.STACK;
@@ -596,8 +636,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onReady() { hud.message = null; hud.busy = false; scaleView(); hud.switching(false); }
     @Override public void onLive() { hud.invalidate(); }
     @Override public void onFocusDone(boolean ok) { hud.reticle(ok ? 1 : 2); if (ok) onTick(); }
-    @Override public void onCaptureEnd() { hud.busy = rawSaving; hud.invalidate(); }
-    @Override public void onError(String m) { hud.busy = false; hud.switching(false); hud.message = null; hud.showToast(m); }
+    @Override public void onCaptureEnd() { screenFlash(false); hud.busy = rawSaving; hud.invalidate(); }
+    @Override public void onError(String m) { screenFlash(false); hud.busy = false; hud.switching(false); hud.message = null; hud.showToast(m); }
 
     @Override public void onJpeg(final byte[] data, final float crop, final String name) {
         saver.execute(new Runnable() { @Override public void run() {

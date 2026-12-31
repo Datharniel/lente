@@ -34,7 +34,15 @@ final class Settings {
     int ev;
     int wb;
 
-    boolean torch, grid, peaking, loupe, raw, level, histogram, zebra;
+    boolean grid, peaking, loupe, raw, level, histogram, zebra;
+
+    static final int LIGHT_OFF = 0, LIGHT_FLASH = 1, LIGHT_TORCH = 2;
+    int light = LIGHT_OFF;
+
+    /** Câmara da frente em uso. */
+    boolean front;
+    private final List<Lens> all = new ArrayList<Lens>();
+    private int backChip = -1;
 
     static final int PHOTO = 0, CLEAN = 1, STACK = 2;
     static final String[] MODES = {"Foto", "Limpa", "Pilha"};
@@ -55,6 +63,26 @@ final class Settings {
     int liveIso = 100;
 
     void build(List<Lens> lenses) {
+        all.clear();
+        all.addAll(lenses);
+        fill();
+    }
+
+    boolean hasFront() { for (Lens l : all) if (l.front) return true; return false; }
+
+    /** Troca entre trás e frente; de volta a trás, volta à lente que lá estava. */
+    boolean flip() {
+        if (!front && !hasFront()) return false;
+        if (!front) backChip = chip;
+        front = !front;
+        chip = front ? -1 : backChip;
+        fill();
+        return true;
+    }
+
+    private void fill() {
+        List<Lens> lenses = new ArrayList<Lens>();
+        for (Lens l : all) if (l.front == front) lenses.add(l);
         chips.clear();
         Lens macro = Lens.bestMacro(lenses);
         if (macro != null) chips.add(new Chip("macro", macro, macro.isMain() ? Math.min(2, macro.zoomMax) : macro.ratio, true));
@@ -64,7 +92,7 @@ final class Settings {
             chips.add(new Chip(Optics.zoomLabel(l.ratio), l, l.ratio, false));
             if (l.isMain()) {
                 if (l.zoomMax >= 2) chips.add(new Chip("2", l, 2, false));
-                if (!tele && l.zoomMax >= 4) chips.add(new Chip("4", l, 4, false));
+                if (!tele && !front && l.zoomMax >= 4) chips.add(new Chip("4", l, 4, false));
             }
         }
         if (chip < 0 || chip >= chips.size()) {
@@ -121,15 +149,18 @@ final class Settings {
 
     String save() {
         Chip c = chips.get(chip);
-        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode;
+        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front;
     }
 
     boolean restore(String data) {
         try {
             String[] v = data.split(";");
             int to = -1;
+            boolean f = v.length > 10 && Boolean.parseBoolean(v[10]);
+            boolean was = front;
+            if (f != front && !flip()) return false;
             for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(v[0])) to = i;
-            if (to < 0) return false;
+            if (to < 0) { undo(was); return false; }
             boolean fa = Boolean.parseBoolean(v[1]), ea = Boolean.parseBoolean(v[4]);
             float fp = Float.parseFloat(v[2]), z = Float.parseFloat(v[3]);
             long t = Long.parseLong(v[5]);
@@ -147,10 +178,13 @@ final class Settings {
         } catch (RuntimeException e) { return false; }
     }
 
+    private void undo(boolean was) { if (front != was) flip(); }
+
     /** Resumo curto de um conjunto guardado. */
     static String summary(String data) {
         String[] v = data.split(";");
         if (v.length < 10) return "";
+        if (v.length > 10 && Boolean.parseBoolean(v[10])) return "Selfie · " + v[0] + "×";
         String z = v[0].equals("macro") ? "Macro" : v[0] + "×";
         return Boolean.parseBoolean(v[4]) ? z + (Boolean.parseBoolean(v[1]) ? " · auto" : " · foco manual")
                 : z + " · " + Optics.timeLabel(Long.parseLong(v[5])) + " · " + v[6];

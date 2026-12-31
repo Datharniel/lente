@@ -4,6 +4,9 @@ package io.github.datharniel.lente;
 final class Lens {
     /** null = câmara principal, usada pela câmara lógica com o zoom do sistema. */
     String physicalId;
+    /** Câmara lógica a abrir para usar esta lente. */
+    String cameraId;
+    boolean front, flash;
     /** Ampliação face à principal (0,5 / 1 / 5...). */
     float ratio = 1;
     float focalMm, sensorWidthMm;
@@ -26,6 +29,7 @@ final class Lens {
         Lens best = null;
         double w = Double.MAX_VALUE;
         for (Lens l : lenses) {
+            if (l.front) continue;
             double x = Optics.closestSubjectWidth(l.sensorWidthMm, l.focalMm, l.minFocus);
             if (x < w) { w = x; best = l; }
         }

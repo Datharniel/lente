@@ -8,6 +8,8 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
+Versão de teste 1.2.0, com câmara da frente e flash: [Lente-teste.apk](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk).
+
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.

@@ -56,6 +56,15 @@ final class Optics {
         return s.replace('.', ',');
     }
 
+    /** Como viewToSensor, para um visor que pode estar espelhado (câmara da frente). */
+    static float[] viewToSensor(float u, float v, int sensorOrientation, boolean mirrored) {
+        return viewToSensor(mirrored ? 1 - u : u, v, sensorOrientation);
+    }
+
+    static int jpegOrientation(int sensor, int device, boolean front) {
+        return ((front ? sensor - device : sensor + device) + 360) % 360;
+    }
+
     static boolean newer(String a, String b) {
         String[] x = a.split("\\."), y = b.split("\\.");
         for (int i = 0; i < 3; i++) {

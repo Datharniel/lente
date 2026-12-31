@@ -29,7 +29,7 @@ final class Hud extends View {
     }
 
     static final int T_TORCH = 0, T_PEAK = 1, T_LOUPE = 2, T_MEMORY = 3, T_MENU = 4, T_GRID = 5, T_LEVEL = 6,
-            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13;
+            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14;
     private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Autoatualizar"};
     static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2;
     private static final float[] SPACING = {9, 11, 16, 24, 16, 92};
@@ -54,6 +54,8 @@ final class Hud extends View {
     /** Progresso da captura (à volta do obturador) e da junção (à volta da miniatura), -1 = nada. */
     float shotProgress = -1, joinProgress = -1;
     int burst;
+    /** Ecrã todo claro, a servir de flash nas selfies. */
+    boolean screenFlash;
     int countdown;
     boolean busy;
     String message;
@@ -190,6 +192,7 @@ final class Hud extends View {
             pill(c, toast, view.centerX(), sheet == NONE ? view.top + 34 * d : view.bottom - 90 * d, 14);
             again = true;
         }
+        if (screenFlash) { fill(0xFFFFF6EC); c.drawRect(0, 0, w, h, p); }
         if (again) postInvalidateOnAnimation();
     }
 
@@ -239,7 +242,7 @@ final class Hud extends View {
     private float barX(int i) { return getWidth() * (i + 0.5f) / 5f; }
 
     private void drawBar(Canvas c) {
-        boolean[] on = {s.torch, s.peaking, s.loupe, sheet == SHEET_MEMORY, sheet == SHEET_MENU};
+        boolean[] on = {s.light != Settings.LIGHT_OFF, s.peaking, s.loupe, sheet == SHEET_MEMORY, sheet == SHEET_MENU};
         for (int i = 0; i < 5; i++) {
             float x = barX(i);
             if (on[i]) {
@@ -357,6 +360,14 @@ final class Hud extends View {
         stroke(color, 1.8f);
         switch (which) {
             case T_TORCH:
+                if (s.light == Settings.LIGHT_TORCH) {
+                    c.drawCircle(x, y, 4 * u, p);
+                    for (int i = 0; i < 8; i++) {
+                        float cs = (float) Math.cos(i * Math.PI / 4), sn = (float) Math.sin(i * Math.PI / 4);
+                        c.drawLine(x + cs * 7.2f * u, y + sn * 7.2f * u, x + cs * 10 * u, y + sn * 10 * u, p);
+                    }
+                    break;
+                }
                 tmp.reset();
                 tmp.moveTo(x + 2 * u, y - 10 * u); tmp.lineTo(x - 6 * u, y + 2 * u); tmp.lineTo(x - 0.5f * u, y + 2 * u);
                 tmp.lineTo(x - 2 * u, y + 10 * u); tmp.lineTo(x + 6 * u, y - 2 * u); tmp.lineTo(x + 0.5f * u, y - 2 * u);
@@ -417,6 +428,18 @@ final class Hud extends View {
             }
             case T_ZEBRA:
                 for (int i = -1; i <= 1; i++) c.drawLine(x + (i * 6 - 4) * u, y + 8 * u, x + (i * 6 + 4) * u, y - 8 * u, p);
+                break;
+            case T_FLIP:
+                for (int i = 0; i < 2; i++) {
+                    c.save();
+                    c.rotate(180 * i, x, y);
+                    r.set(x - 8.5f * u, y - 8.5f * u, x + 8.5f * u, y + 8.5f * u);
+                    c.drawArc(r, 195, 130, false, p);
+                    float ex = x + 8.5f * u * 0.819f, ey = y - 8.5f * u * 0.574f;
+                    c.drawLine(ex, ey, ex + 0.6f * u, ey - 5 * u, p);
+                    c.drawLine(ex, ey, ex - 4.8f * u, ey - 0.6f * u, p);
+                    c.restore();
+                }
                 break;
             case T_UPDATE:
                 c.drawLine(x, y - 9 * u, x, y + 4 * u, p);
@@ -551,8 +574,9 @@ final class Hud extends View {
         }
     }
 
-    private float thumbX() { return getWidth() * 0.17f; }
-    private float modeX() { return getWidth() * 0.83f; }
+    private float thumbX() { return getWidth() * 0.12f; }
+    private float modeX() { return getWidth() * 0.29f; }
+    private float flipX() { return getWidth() * 0.82f; }
 
     private void drawShutterRow(Canvas c) {
         float cx = getWidth() / 2f, y = shutterY;
@@ -592,6 +616,13 @@ final class Hud extends View {
         c.drawCircle(rx, y - 7 * d, rad, p);
         c.save(); c.rotate(angle, rx, y - 7 * d); icon(c, T_MODE, rx, y - 7 * d, s.mode != Settings.PHOTO ? DARK : WHITE); c.restore();
         p.setTextAlign(Paint.Align.CENTER);
+        if (s.hasFront()) {
+            float fx = flipX();
+            fill(0xFF1C211E);
+            c.drawCircle(fx, y, 26 * d, p);
+            c.save(); c.rotate(angle, fx, y); icon(c, T_FLIP, fx, y, WHITE); c.restore();
+            p.setTextAlign(Paint.Align.CENTER);
+        }
         text(c, Settings.MODES[s.mode], rx, y + 27 * d, 12, s.mode != Settings.PHOTO ? accent : 0xFFB4BBB6, medium, false);
     }
 
@@ -732,7 +763,8 @@ final class Hud extends View {
             host.onTick();
             return;
         }
-        if (near(x, y, thumbX(), shutterY, 32)) host.onThumb();
-        else if (near(x, y, modeX(), shutterY, 36)) host.onToggle(T_MODE);
+        if (s.hasFront() && near(x, y, flipX(), shutterY, 36)) host.onToggle(T_FLIP);
+        else if (near(x, y, thumbX(), shutterY, 29)) host.onThumb();
+        else if (near(x, y, modeX(), shutterY, 34)) host.onToggle(T_MODE);
     }
 }

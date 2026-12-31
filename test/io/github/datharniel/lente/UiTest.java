@@ -52,6 +52,7 @@ public class UiTest {
     }
 
     static void phone(String name, int w, int h, float density, int insetTop, java.util.List<Lens> ls, String chips, boolean macroMain) throws Exception {
+        ls = new ArrayList<>(ls); Lens fr = lens(null, 1, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.zoomMax = 4; ls.add(fr);
         Settings s = new Settings(); s.build(ls);
         StringBuilder b = new StringBuilder(); for (Settings.Chip c : s.chips) b.append(c.label).append(' ');
         ok(b.toString().trim().equals(chips), name + " chips: " + b);
@@ -61,7 +62,7 @@ public class UiTest {
         float d = density, chipsY = f(hud, "chipsY"), tabs = f(hud, "tabsY"), ruler = f(hud, "rulerY"), val = f(hud, "valueY"), sh = f(hud, "shutterY"), bar = f(hud, "barY");
         ok(hud.view.top >= bar + 20 * d, name + " barra tapa o visor"); ok(val - 14 * d >= hud.view.bottom, name + " valor tapa o visor");
         ok(sh + 38 * d <= h - 24 * d, name + " obturador fora do ecrã " + (h - 24 * d - sh) / d); ok(tabs + 20 * d < sh - 38 * d, name + " separadores tocam no obturador");
-        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .83f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .17f, sh); ok(host.last.equals("thumb"), "miniatura");
+        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .29f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .82f, sh); ok(host.last.equals("toggle14"), "virar"); tap(hud, w * .12f, sh); ok(host.last.equals("thumb"), "miniatura");
         for (int i = 0; i < 3; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
         tap(hud, w / 4f, hud.view.top + hud.view.height() / 4); ok(host.last.equals("focus 0.25 0.25"), "toque " + host.last);
         for (int i = 0; i < 6; i++) { tap(hud, 12 * d + (w - 24 * d) * (i + .5f) / 6, tabs); ok(s.tab == i, "tab " + i); }
@@ -79,6 +80,11 @@ public class UiTest {
         tap(hud, w * .7f, bar); tap(hud, 20 * d + 2 * (tw + 8 * d) + 9, hud.view.top + 40 * d); ok(host.last.equals("save"), "guardar");
         tap(hud, w * .7f, bar); hud.onTouchEvent(new MotionEvent(0, 20 * d + tw / 2, hud.view.top + 40 * d)); hud.later.run(); hud.onTouchEvent(new MotionEvent(1, 20 * d + tw / 2, hud.view.top + 40 * d)); ok(host.last.equals("edit0"), "editar"); hud.sheet = 0;
         for (Settings.Chip k : s.chips) { s.select(s.chips.indexOf(k)); String sv = s.save(); s.select(2); ok(s.restore(sv) && s.chips.get(s.chip) == k, "memória de " + k.label); }
+        // frente: sem macro, memória guarda a câmara, e volta à lente anterior
+        s.select(3); Lens bk = s.lens; String backSave = s.save(); ok(s.flip() && s.front && s.lens.front && s.chips.size() == 2 && !s.isMacro(), "frente " + s.chips.size());
+        s.light = 1; s.tab = 1; shot(hud, false, name + "-frente"); String fs = s.save(); ok(Settings.summary(fs).startsWith("Selfie"), "resumo"); s.flip(); ok(!s.front && s.lens == bk && s.chip == 3, "voltar"); ok(s.restore(fs) && s.lens.front, "memória da frente"); ok(s.restore(backSave) && s.lens == bk && !s.front, "memória de trás");
+        ok(s.restore("1;true;0.0;1.0;true;10000000;100;0;0;0") && !s.front, "memória da 1.1.0"); s.light = 2; shot(hud, false, name + "-luz"); s.light = 0;
+        ok(!s.restore("zzz;true;0.0;1.0;true;10000000;100;0;0;0;true") && !s.front && s.lens == bk || !s.front, "memória inválida não troca de câmara");
         // pilha
         s.select(0); s.mode = Settings.STACK; s.tab = 0; float[] sp = s.stackPositions(); ok(sp.length >= 3 && sp.length <= 15 && sp[0] == 1 && sp[sp.length - 1] < 1, "pilha " + sp.length);
         tap(hud, w - 50 * d, val); ok(s.stackA == 1 && host.last.equals("toggle13"), "início"); s.setPos(0, .7f); tap(hud, w - 50 * d, val); sp = s.stackPositions(); ok(Math.abs(sp[sp.length - 1] - .7f) < 1e-3, "fim"); System.out.println(name + ": pilha de " + sp.length + " fotos");
@@ -115,6 +121,8 @@ public class UiTest {
         phone("pixel-8-pro-fhd", 1008, 2244, 2.25f, 105, Arrays.asList(lens("4", .5f, 2f, 6.4f, 40), lens(null, 1, 6.9f, 9.8f, 5), lens("5", 5, 18f, 6.4f, 2)), "macro ,5 1 2 5", false);
         ok(Optics.timeLabel(8000000).equals("1/125") && Optics.timeLabel(2000000000L).equals("2 s"), "tempos");
         ok(Optics.zoomLabel(1.7f).equals("1,7") && Optics.focusLabel(0, 10, true).equals("∞") && Optics.focusLabel(1, 40, true).equals("2,5 cm"), "etiquetas " + Optics.focusLabel(1, 40, true));
+        ok(Optics.jpegOrientation(90, 0, false) == 90 && Optics.jpegOrientation(90, 90, false) == 180 && Optics.jpegOrientation(270, 0, true) == 270 && Optics.jpegOrientation(270, 90, true) == 180, "orientação");
+        float[] mq = Optics.viewToSensor(0.25f, 0.1f, 270, true); ok(mq[0] == .9f && mq[1] == .75f, "sensor da frente");
         float[] q = Optics.viewToSensor(0.25f, 0.1f, 90); ok(q[0] == .1f && q[1] == .75f, "sensor");
         ok(Optics.newer("1.2.0", "1.1.9") && Optics.newer("1.10.0", "1.9.0") && !Optics.newer("1.1.0", "1.1.0") && !Optics.newer("1.0", "1.0.1"), "versões");
         int[] zb = new int[240]; Analysis.zebra(new int[]{0xFFFFFFFF, 0xFF808080}, 2, zb); ok(zb[0] != 0 && zb[1] == 0, "zebras");
