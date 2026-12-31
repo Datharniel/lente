@@ -148,7 +148,7 @@ final class RawFusion {
     static float match(Fusion.Gray g, Meta m, float zoom, float[] thumb) {
         double w = g.w / zoom, h = Math.min(g.h / zoom, w * TH / TW), x0 = (g.w - w) / 2, y0 = (g.h - h) / 2;
         double[] v = new double[TW * TH];
-        double ma = 0, mb = 0;
+        double mb = 0;
         for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
             double s = 0;
             int n = 0, a1 = (int) (x0 + (x + 1) * w / TW), b1 = (int) (y0 + (y + 1) * h / TH);
@@ -159,13 +159,33 @@ final class RawFusion {
                 k = Math.sqrt(m.shading[4 * (sy * m.shadingW + sx) + 1]);
             }
             v[y * TW + x] = n == 0 ? 0 : s / n * k;
-            ma += v[y * TW + x]; mb += thumb[y * TW + x];
+            mb += thumb[y * TW + x];
         }
-        ma /= v.length; mb /= v.length;
-        double ab = 0, aa = 0, bb = 0;
-        for (int i = 0; i < v.length; i++) { double p = v[i] - ma, q = thumb[i] - mb; ab += p * q; aa += p * p; bb += q * q; }
+        mb /= v.length;
+        double bb = 0;
+        for (int i = 0; i < v.length; i++) { double q = thumb[i] - mb; bb += q * q; }
         if (Math.sqrt(bb / v.length) < 4) return 0.9f;
-        return (float) (ab / Math.sqrt(aa * bb + 1e-9));
+        // Compara a ordem dos brilhos e não os valores: a foto normal já traz as curvas de tom do telemóvel.
+        double[] t = new double[v.length];
+        for (int i = 0; i < t.length; i++) t[i] = thumb[i];
+        double[] a = ranks(v), c = ranks(t);
+        double mean = (v.length - 1) / 2.0, ab = 0, aa = 0, cc = 0;
+        for (int i = 0; i < a.length; i++) { double p = a[i] - mean, q = c[i] - mean; ab += p * q; aa += p * p; cc += q * q; }
+        return (float) (ab / Math.sqrt(aa * cc + 1e-9));
+    }
+
+    private static double[] ranks(final double[] v) {
+        Integer[] o = new Integer[v.length];
+        for (int i = 0; i < o.length; i++) o[i] = i;
+        Arrays.sort(o, new java.util.Comparator<Integer>() { @Override public int compare(Integer a, Integer b) { return Double.compare(v[a], v[b]); } });
+        double[] r = new double[v.length];
+        for (int i = 0; i < o.length; ) {
+            int j = i;
+            while (j < o.length && v[o[j]] == v[o[i]]) j++;
+            for (int k = i; k < j; k++) r[o[k]] = (i + j - 1) / 2.0;
+            i = j;
+        }
+        return r;
     }
 
     // ---- movimento local ----

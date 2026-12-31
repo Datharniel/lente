@@ -135,7 +135,7 @@ final class Saver {
 
     /** JPEG novo a partir dos píxeis, com os EXIF do original. Recicla o bitmap. */
     private static byte[] encode(Context c, Bitmap b, byte[] data, int orientation) throws IOException {
-        File in = File.createTempFile("in", ".jpg", c.getCacheDir()), out = File.createTempFile("out", ".jpg", c.getCacheDir());
+        File in = File.createTempFile("foto_a", ".jpg", c.getCacheDir()), out = File.createTempFile("foto_b", ".jpg", c.getCacheDir());
         try {
             FileOutputStream o = new FileOutputStream(in);
             o.write(data); o.close();
