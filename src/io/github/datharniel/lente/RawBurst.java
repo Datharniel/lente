@@ -27,6 +27,9 @@ final class RawBurst {
     private final RandomAccessFile file;
     private final FileChannel channel;
     private int count;
+    private final File path;
+    /** Último problema ao receber fotos, para o diagnóstico. */
+    String error;
     private boolean closed;
     private List<ShortBuffer> frames;
     /** Metadados da primeira foto e da câmara que a tirou. */
@@ -43,16 +46,23 @@ final class RawBurst {
     RawBurst(Context c, int w, int h) throws IOException {
         this.w = w; this.h = h;
         File f = File.createTempFile("raw", ".bin", c.getCacheDir());
+        path = f;
         file = new RandomAccessFile(f, "rw");
         channel = file.getChannel();
-        f.delete();   // já aberto: desaparece sozinho quando deixar de ser usado
+    }
+
+    /** Restos de quando a app foi fechada a meio. */
+    static void clean(Context c) {
+        File[] all = c.getCacheDir().listFiles();
+        if (all != null) for (File f : all) if (f.getName().startsWith("raw") && f.getName().endsWith(".bin")) f.delete();
     }
 
     static boolean room(Context c, int w, int h, int frames) { return c.getCacheDir().getUsableSpace() > 2L * w * h * frames + 400000000L; }
 
     /** Corre na thread da câmara; tem de ser rápido para não faltarem buffers. */
     synchronized boolean add(Image i) {
-        if (closed || i.getWidth() != w || i.getHeight() != h) return false;
+        if (closed) return false;
+        if (i.getWidth() != w || i.getHeight() != h) { error = "tamanho " + i.getWidth() + "x" + i.getHeight(); return false; }
         try {
             Image.Plane p = i.getPlanes()[0];
             ByteBuffer b = p.getBuffer();
@@ -67,22 +77,45 @@ final class RawBurst {
             }
             count++;
             return true;
-        } catch (IOException e) { return false; }
+        } catch (Exception e) { error = "receber: " + e; return false; }
     }
 
     synchronized int count() { return count; }
 
     synchronized List<ShortBuffer> frames() throws IOException {
         if (frames == null) {
-            frames = new ArrayList<ShortBuffer>();
             long size = 2L * w * h;
-            for (int i = 0; i < count; i++) frames.add(channel.map(FileChannel.MapMode.READ_ONLY, i * size, size).order(ByteOrder.nativeOrder()).asShortBuffer());
+            List<ShortBuffer> all = new ArrayList<ShortBuffer>();
+            try {
+                for (int i = 0; i < count; i++) all.add(channel.map(FileChannel.MapMode.READ_ONLY, i * size, size).order(ByteOrder.nativeOrder()).asShortBuffer());
+            } catch (Throwable e) {
+                // Sem mapa, lêem-se menos fotos para a memória.
+                error = "mapa: " + e;
+                all.clear();
+                for (int i = 0; i < Math.min(5, count); i++) all.add(read(i * size));
+            }
+            frames = all;
             close();
         }
         return frames;
     }
 
-    synchronized void close() { closed = true; try { file.close(); } catch (IOException e) { /* nada a fazer */ } }
+    private ShortBuffer read(long at) throws IOException {
+        short[] o = new short[w * h];
+        ByteBuffer b = ByteBuffer.allocate(1 << 20).order(ByteOrder.nativeOrder());
+        for (int n = 0; n < o.length; ) {
+            b.clear();
+            b.limit(Math.min(b.capacity(), 2 * (o.length - n)));
+            while (b.hasRemaining()) { int k = channel.read(b, at + 2L * n + b.position()); if (k < 0) throw new IOException("ficheiro curto"); }
+            b.flip();
+            int m = b.remaining() / 2;
+            b.asShortBuffer().get(o, n, m);
+            n += m;
+        }
+        return ShortBuffer.wrap(o);
+    }
+
+    synchronized void close() { closed = true; path.delete(); try { file.close(); } catch (IOException e) { /* nada a fazer */ } }
 
     /** Traduz os metadados da Camera2 para o motor. */
     RawFusion.Meta describe(StringBuilder log) throws IOException {

@@ -29,10 +29,11 @@ final class RawJob {
 
     static Done run(Context c, RawBurst b, boolean dng, BitmapImg.Progress progress, final StringBuilder log) throws Exception {
         long t0 = System.nanoTime();
-        if (b.result == null || b.count() < 3) throw new IOException("só chegaram " + b.count() + " fotos RAW");
+        if (b.result == null || b.count() < 3) throw new IOException("só chegaram " + b.count() + " fotos RAW, metadados " + (b.result != null) + (b.error != null ? ", " + b.error : ""));
         if (b.jpeg == null) throw new IOException("sem foto de comparação");
         RawFusion.Meta m = b.describe(log);
         List<ShortBuffer> frames = b.frames();
+        if (b.error != null) log.append("raw: ").append(b.error).append('\n');
 
         // A foto normal serve de régua: confirma o enquadramento e dá o brilho.
         int turn = pixelTurn(b.jpeg, b.orientation);
@@ -42,7 +43,8 @@ final class RawJob {
         float best = RawFusion.match(g, m, m.zoom, thumb), asked = m.zoom;
         if (asked > 1.05f) { float full = RawFusion.match(g, m, 1, thumb); if (full > best + 0.05f) { best = full; m.zoom = 1; } }
         log.append(String.format(Locale.ROOT, "raw: semelhança %.2f zoom %.2f brilho %.2f%n", best, m.zoom, target));
-        if (best < 0.5f) throw new IOException("o RAW não corresponde à foto");
+        // Sem zoom o enquadramento não engana; com zoom, uma diferença grande quer dizer que o RAW veio de outro recorte.
+        if (asked > 1.05f && best < 0.35f) throw new IOException("o RAW não corresponde à foto (" + best + ")");
 
         final BitmapImg.Progress p = progress;
         RawFusion.Linear l = RawFusion.merge(frames, m, new RawFusion.Progress() { @Override public void at(float v) { p.at(v); } });
@@ -141,6 +143,17 @@ final class RawJob {
         if (f == null) return "";
         StringBuilder s = new StringBuilder();
         for (float x : f) s.append(s.length() > 0 ? "," : "").append(x);
+        return s.toString();
+    }
+
+    /** Erro por extenso, com o sítio do nosso código onde aconteceu. */
+    static String explain(Throwable e) {
+        StringBuilder s = new StringBuilder();
+        for (int depth = 0; e != null && depth < 4; e = e.getCause(), depth++) {
+            s.append(depth > 0 ? "por causa de " : "").append(e).append('\n');
+            int n = 0;
+            for (StackTraceElement x : e.getStackTrace()) if (n < 3 || x.getClassName().contains("lente") && n < 7) { s.append("   ").append(x).append('\n'); n++; }
+        }
         return s.toString();
     }
 

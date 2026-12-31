@@ -65,6 +65,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cam = new Cam(this, s, this);
+        RawBurst.clean(this);
         SharedPreferences p = getPreferences(MODE_PRIVATE);
         s.grid = p.getBoolean("grid", false);
         s.peaking = p.getBoolean("peaking", false);
@@ -572,9 +573,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                     main.post(new Runnable() { @Override public void run() { if (joining) { hud.joinProgress = p; hud.invalidate(); } } });
                 } }, log);
             } catch (Throwable e) {
-                log.append("raw: ").append(e).append('\n');
-                StackTraceElement[] st = e.getStackTrace();
-                if (st.length > 0) log.append("  ").append(st[0]).append('\n');
+                log.append("raw: ").append(RawJob.explain(e));
                 b.close();
                 // Se o motor falhar, fica a foto normal: não se perde o momento.
                 if (b.jpeg != null) try { plain = Saver.jpeg(app, b.jpeg, b.crop, b.name); t = Saver.thumb(b.jpeg); } catch (Throwable x) { failed(x); }
@@ -589,9 +588,25 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 if (b.meta != null) lastRaw = b;
                 if (uri != null) { last = uri; lastType = "image/jpeg"; hud.thumb = thumb; hud.showToast(done != null ? done.frames + " fotos RAW juntas" : "O RAW falhou, gravei a foto normal"); }
                 else hud.showToast("Não consegui tirar as fotos");
+                if (done == null) report("O motor RAW falhou");
                 hud.invalidate();
             } });
         } });
+    }
+
+    /** Mostra o problema e deixa copiá-lo para uma mensagem. */
+    private void report(String title) {
+        if (!resumed) return;
+        final String text = cam.diagnostics(lenses);
+        int n = cam.log.length();
+        new AlertDialog.Builder(this).setTitle(title).setMessage(cam.log.substring(Math.max(0, n - 900)))
+                .setNegativeButton("Fechar", null)
+                .setPositiveButton("Copiar tudo", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        ((ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Lente", text));
+                        hud.showToast("Copiado: cola na conversa");
+                    }
+                }).show();
     }
 
     @Override public void onSample() {
@@ -609,7 +624,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Enviar amostra RAW"));
                     } catch (Exception e) { hud.showToast("Ficou em Transferências, pasta Lente"); }
                 } });
-            } catch (final Throwable e) { main.post(new Runnable() { @Override public void run() { cam.log.append("amostra: ").append(e).append('\n'); hud.showToast("Não consegui preparar a amostra"); } }); }
+            } catch (final Throwable e) { main.post(new Runnable() { @Override public void run() { cam.log.append("amostra: ").append(RawJob.explain(e)); report("A amostra falhou"); } }); }
         } });
     }
 
