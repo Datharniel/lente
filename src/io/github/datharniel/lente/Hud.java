@@ -58,6 +58,10 @@ final class Hud extends View {
     int burst;
     /** Parado e com pouca luz: a Limpa vai usar exposições longas. */
     boolean tripod;
+    /** Panorâmica em curso, e a tira do que já se varreu: stripK píxeis por radiano, com o início no meio. */
+    Sweep sweep;
+    Bitmap strip;
+    float stripK;
     boolean recording, paused;
     long recordedMs;
     float audio;
@@ -131,7 +135,7 @@ final class Hud extends View {
         invalidate();
     }
 
-    void showToast(String text) { toast = text; toastUntil = now() + 1600; invalidate(); }
+    void showToast(String text) { toast = text; toastUntil = now() + Math.max(1600, 45 * text.length()); invalidate(); }
     void switching(boolean on) { blackout = on ? 1 : Math.min(blackout, 0.99f); invalidate(); }
     void shot() { flash = 1; invalidate(); }
 
@@ -185,7 +189,7 @@ final class Hud extends View {
         long t = now();
         if (t < reticleUntil) { drawReticle(c); again = true; }
         drawBar(c);
-        drawChips(c);
+        if (sweep != null) drawSweep(c); else drawChips(c);
         drawDial(c);
         drawTabs(c);
         drawShutterRow(c);
@@ -267,6 +271,36 @@ final class Hud extends View {
             c.restore();
             if (i == T_MENU && update != null) { fill(0xFFFF5C39); c.drawCircle(x + 13 * d, barY - 11 * d, 4 * d, p); }
         }
+    }
+
+    private void drawSweep(Canvas c) {
+        Sweep w = sweep;
+        boolean x = w.way[0] != 0;
+        float dir = (float) (x ? w.way[0] : w.way[1]), at = dir * (float) w.now, half = (float) w.along / 2;
+        float a = dir * (float) w.from, b = dir * (float) w.to, lo = Math.min(at, Math.min(a, b)) - half, hi = Math.max(at, Math.max(a, b)) + half;
+        float room = x ? view.width() - 28 * d : view.height() - 150 * d, k = Math.min(64 * d / (float) w.across, room / (hi - lo));
+        float thick = (float) w.across * k / 2, cx = x ? view.centerX() : view.right - 46 * d, cy = x ? view.bottom - 52 * d : view.centerY(), zero = (x ? cx : cy) - (lo + hi) / 2 * k;
+        boolean fast = w.fast(), astray = Math.abs(w.off) > 0.12 * w.across;
+        fill(0x99101411);
+        if (x) r.set(zero + lo * k - 4 * d, cy - thick - 4 * d, zero + hi * k + 4 * d, cy + thick + 4 * d); else r.set(cx - thick - 4 * d, zero + lo * k - 4 * d, cx + thick + 4 * d, zero + hi * k + 4 * d);
+        c.drawRoundRect(r, 8 * d, 8 * d, p);
+        if (strip != null) {
+            float mid = (x ? strip.getWidth() : strip.getHeight()) / 2f;
+            int s0 = Math.max(0, (int) (mid + lo * stripK)), s1 = Math.min(x ? strip.getWidth() : strip.getHeight(), (int) (mid + hi * stripK));
+            float v0 = zero + (s0 - mid) / stripK * k, v1 = zero + (s1 - mid) / stripK * k;
+            if (x) { src.set(s0, 0, s1, strip.getHeight()); r.set(v0, cy - thick, v1, cy + thick); } else { src.set(0, s0, strip.getWidth(), s1); r.set(cx - thick, v0, cx + thick, v1); }
+            p.setColor(WHITE);
+            c.drawBitmap(strip, src, r, p);
+        }
+        // A linha a seguir e a moldura de onde se está.
+        stroke(0x99FFFFFF, 1.2f);
+        if (x) c.drawLine(zero + lo * k, cy, zero + hi * k, cy, p); else c.drawLine(cx, zero + lo * k, cx, zero + hi * k, p);
+        float off = Optics.clamp((float) ((x ? w.cross[1] : w.cross[0]) * w.off) * k, -thick, thick);
+        stroke(fast || astray ? 0xFFFF9F45 : accent, 2.6f);
+        if (x) r.set(zero + (at - half) * k, cy - thick + off, zero + (at + half) * k, cy + thick + off); else r.set(cx - thick + off, zero + (at - half) * k, cx + thick + off, zero + (at + half) * k);
+        c.drawRoundRect(r, 5 * d, 5 * d, p);
+        String t = fast ? "Mais devagar" : astray ? "Volta à linha" : !w.decided ? "Roda devagar para um dos lados" : Math.round(Math.toDegrees(w.to - w.from + w.along)) + "°";
+        pill(c, t, view.centerX(), view.top + 34 * d, 15);
     }
 
     private void drawRecording(Canvas c) {
@@ -533,6 +567,12 @@ final class Hud extends View {
                     c.drawRoundRect(r, 2.5f * u, 2.5f * u, p);
                     c.drawLine(x - 4 * u, y - 7.5f * u, x + 6 * u, y - 7.5f * u, p);
                     c.drawLine(x + 7.8f * u, y - 5.5f * u, x + 7.8f * u, y + 3 * u, p);
+                } else if (s.mode == Settings.PANO) {
+                    tmp.reset();
+                    for (int i = 0; i <= 10; i++) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; if (i == 0) tmp.moveTo(x - 10.5f * u, y - 6.5f * u); else tmp.lineTo(x + t * 10.5f * u, y + (q - 6.5f) * u); }
+                    for (int i = 10; i >= 0; i--) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; tmp.lineTo(x + t * 10.5f * u, y + (6.5f - q) * u); }
+                    tmp.close();
+                    c.drawPath(tmp, p);
                 } else for (int i = -1; i <= 1; i++) {
                     tmp.reset();
                     tmp.moveTo(x - 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f - 4.5f) * u);
@@ -661,17 +701,19 @@ final class Hud extends View {
         stroke(WHITE, 3.5f);
         c.drawCircle(cx, y, 36 * d, p);
         fill(busy ? 0xFF8A908C : s.video ? RED : WHITE);
-        if (recording) {
+        if (recording || sweep != null) {
+            if (sweep != null) fill(accent);
             r.set(cx - 14 * d, y - 14 * d, cx + 14 * d, y + 14 * d);
             c.drawRoundRect(r, 6 * d, 6 * d, p);
         } else c.drawCircle(cx, y, (pressed == Z_SHUTTER ? 26 : 29.5f) * d, p);
-        if (s.timer > 0 && !recording) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", cx, y, 15, s.video ? WHITE : DARK, medium, true); }
+        if (s.timer > 0 && !recording && sweep == null) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", cx, y, 15, s.video ? WHITE : DARK, medium, true); }
         if (shotProgress >= 0) {
             stroke(accent, 5);
             r.set(cx - 36 * d, y - 36 * d, cx + 36 * d, y + 36 * d);
             c.drawArc(r, -90, 360 * shotProgress, false, p);
         }
 
+        if (sweep != null) return;
         float tx = thumbX(), rad = 23 * d;
         if (recording) {
             fill(0xFF1C211E);
@@ -776,6 +818,7 @@ final class Hud extends View {
             case MotionEvent.ACTION_DOWN:
                 downX = lastX = x; downY = y; moved = pinched = false;
                 pressed = zone(x, y);
+                if (sweep != null && pressed != Z_SHUTTER) { pressed = Z_NONE; return true; }
                 if (pressed == Z_DIAL && s.lens != null) { dragPos = s.pos(s.tab); lastTick = tick(); }
                 bursting = false;
                 if (pressed == Z_SHUTTER && !s.video && s.mode == Settings.PHOTO && countdown == 0) postDelayed(longPress, 380);

@@ -39,6 +39,7 @@ public class UiTest {
         }
         return i;
     }
+    static String labels(Settings s) { StringBuilder b = new StringBuilder(); for (Settings.Chip c : s.chips) b.append(c.label).append(' '); return b.toString().trim(); }
     static void shot(Hud h, boolean macro, String file) throws Exception {
         BufferedImage i = new BufferedImage(h.getWidth(), h.getHeight(), BufferedImage.TYPE_INT_ARGB);
         int w = (int) h.view.width(), vh = (int) h.view.height();
@@ -54,7 +55,7 @@ public class UiTest {
     }
 
     static void phone(String name, int w, int h, float density, int insetTop, java.util.List<Lens> ls, String chips, boolean macroMain) throws Exception {
-        ls = new ArrayList<>(ls); Lens fr = lens(null, 1, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.zoomMax = 4; fr.forVideo(1, 4); ls.add(fr);
+        ls = new ArrayList<>(ls); Lens fr = lens(null, .8f, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.unit = .8f; fr.zoomMax = 4; fr.forVideo(.8f, 4); ls.add(fr);
         Settings s = new Settings(); s.build(ls);
         StringBuilder b = new StringBuilder(); for (Settings.Chip c : s.chips) b.append(c.label).append(' ');
         ok(b.toString().trim().equals(chips), name + " chips: " + b);
@@ -83,7 +84,8 @@ public class UiTest {
         tap(hud, w * .7f, bar); hud.onTouchEvent(new MotionEvent(0, 20 * d + tw / 2, hud.view.top + 40 * d)); hud.later.run(); hud.onTouchEvent(new MotionEvent(1, 20 * d + tw / 2, hud.view.top + 40 * d)); ok(host.last.equals("edit0"), "editar"); hud.sheet = 0;
         for (Settings.Chip k : s.chips) { s.select(s.chips.indexOf(k)); String sv = s.save(); s.select(2); ok(s.restore(sv) && s.chips.get(s.chip) == k, "memória de " + k.label); }
         // frente: sem macro, memória guarda a câmara, e volta à lente anterior
-        s.select(3); Lens bk = s.lens; String backSave = s.save(); ok(s.flip() && s.front && s.lens.front && s.chips.size() == 2 && !s.isMacro(), "frente " + s.chips.size());
+        s.select(3); Lens bk = s.lens; String backSave = s.save(); ok(s.flip() && s.front && s.lens.front && labels(s).equals(",5 ,8 1 2") && s.zoom == .8f && !s.isMacro() && !s.blindSelfie(), "frente " + labels(s));
+        s.select(0); ok(s.blindSelfie() && !s.frontLens() && s.lens.ratio == .5f, "selfie ,5"); String blind = s.save(); s.setVideo(true); ok(labels(s).equals(",8 1 2") && s.frontLens() && s.zoom == .8f, "selfie ,5 em vídeo " + labels(s)); s.select(1); s.setVideo(false); ok(s.chips.get(s.chip).label.equals("1") && s.frontLens(), "mesma ampliação"); ok(s.restore(blind) && s.blindSelfie(), "memória da selfie ,5"); s.select(1);
         s.light = 1; s.tab = 1; shot(hud, false, name + "-frente"); String fs = s.save(); ok(Settings.summary(fs).startsWith("Selfie"), "resumo"); s.flip(); ok(!s.front && s.lens == bk && s.chip == 3, "voltar"); ok(s.restore(fs) && s.lens.front, "memória da frente"); ok(s.restore(backSave) && s.lens == bk && !s.front, "memória de trás");
         ok(s.restore("1;true;0.0;1.0;true;10000000;100;0;0;0") && !s.front, "memória da 1.1.0"); s.light = 2; shot(hud, false, name + "-luz"); s.light = 0;
         ok(!s.restore("zzz;true;0.0;1.0;true;10000000;100;0;0;0;true") && !s.front && s.lens == bk || !s.front, "memória inválida não troca de câmara");
@@ -99,6 +101,12 @@ public class UiTest {
         ok(s.flip() && s.lens.front && s.flip() && s.video, "frente em vídeo"); ok(s.restore(photo) && !s.video, "memória de foto"); ok(s.restore(vs) && s.video, "memória de vídeo"); s.setVideo(false); hud.relayout(w, h); ok(hud.view.left == 0 && s.lens != vl, "voltar às fotos");
         // prender o botão Limpa prepara a amostra; prender uma lente dá o diagnóstico
         s.mode = Settings.CLEAN; float shy = f(hud, "shutterY"); hud.onTouchEvent(new MotionEvent(0, w * .29f, shy)); hud.later.run(); hud.onTouchEvent(new MotionEvent(1, w * .29f, shy)); ok(host.last.equals("sample"), "amostra " + host.last); s.mode = 0;
+        // panorâmica: tira na horizontal e na vertical, e só o obturador responde
+        s.mode = Settings.PANO; ok(s.restore(s.save()) && s.mode == Settings.PANO, "memória da panorâmica"); s.select(2); shot(hud, false, name + "-pano");
+        for (int k = 0; k < 2; k++) { Sweep sw = PanoramaTest.sweep(k == 1 ? Math.PI / 2 : 0, .9); hud.sweep = sw; boolean along = sw.way[0] != 0; ok(along == (k == 0), "sentido da tira"); hud.stripK = (float) (96 / sw.across); int len = (int) ((4 * Math.PI + sw.along) * hud.stripK); BufferedImage st = new BufferedImage(along ? len : 96, along ? 96 : len, 2); Graphics2D sg = st.createGraphics(); BufferedImage land = scene(700, 400, false); if (along) sg.drawImage(land, len / 2 - 60, 0, 260, 96, null); else { sg.translate(0, len); sg.rotate(-Math.PI / 2); sg.drawImage(land, len / 2 - 60, 0, 260, 96, null); } hud.strip = new Bitmap(st); hud.setDeviceRotation(k * 90); shot(hud, false, name + "-pano" + k);
+            host.last = ""; tap(hud, w * .29f, sh); tap(hud, w / 2f, hud.view.centerY()); tap(hud, w * .1f, bar); ok(host.last.equals(""), "toques na panorâmica " + host.last); tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "acabar"); }
+        hud.sweep = null; hud.strip = null; hud.setDeviceRotation(0); s.mode = 0;
+        if (name.equals("pixel-8a")) ViewerTest.run(c, w, h);
         // pilha
         s.select(0); s.mode = Settings.STACK; s.tab = 0; float[] sp = s.stackPositions(); ok(sp.length >= 3 && sp.length <= 15 && sp[0] == 1 && sp[sp.length - 1] < 1, "pilha " + sp.length);
         tap(hud, w - 50 * d, val); ok(s.stackA == 1 && host.last.equals("toggle13"), "início"); s.setPos(0, .7f); tap(hud, w - 50 * d, val); sp = s.stackPositions(); ok(Math.abs(sp[sp.length - 1] - .7f) < 1e-3, "fim"); System.out.println(name + ": pilha de " + sp.length + " fotos");
@@ -141,9 +149,13 @@ public class UiTest {
         ok(Optics.newer("1.2.0", "1.1.9") && Optics.newer("1.10.0", "1.9.0") && !Optics.newer("1.1.0", "1.1.0") && !Optics.newer("1.0", "1.0.1"), "versões");
         int[] zb = new int[240]; Analysis.zebra(new int[]{0xFFFFFFFF, 0xFF808080}, 2, zb); ok(zb[0] != 0 && zb[1] == 0, "zebras");
         // exposição das sequências RAW, com os limites reais do Pixel 8a
-        long[] pl = Optics.plan(29987432L, 416, 50, 9846, 59896, 8000000000L, 4, false); ok(pl[0] == 29987432L && pl[1] == 104 && pl[2] == 12, "à mão"); pl = Optics.plan(1000000L, 50, 50, 9846, 59896, 8000000000L, 4, false); ok(pl[1] == 50 && pl[0] == 250000L, "sol: menos tempo");
-        pl = Optics.plan(66000000L, 3200, 50, 9846, 59896, 8000000000L, 2, true); System.out.printf("tripe: %.2f s ISO %d x%d%n", pl[0] / 1e9, pl[1], pl[2]); ok(pl[0] > 2e9 && pl[0] <= 4e9 && pl[1] == 50 && Math.abs(pl[0] / 1e9 * pl[1] * 2 / (3200 * .066) - 1) < .02 && pl[2] >= 6 && pl[2] * pl[0] < 40e9, "tripé");
-        pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 8000000000L, 2, true); ok(pl[0] == 4000000000L && pl[1] > 400 && pl[1] < 600, "noite cerrada " + pl[1]); pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 1000007525L, 2, true); ok(pl[0] <= 1000007525L, "limite da lente"); ok(Optics.dim(30000000L, 416) && !Optics.dim(1000000L, 100), "pouca luz");
+        long[] pl = Optics.plan(29987432L, 416, 50, 9846, 59896, 8000000000L, .25, false); ok(Math.abs(pl[0] - 29987432L) < 10 && pl[1] == 104 && pl[2] == 12, "à mão"); pl = Optics.plan(1000000L, 50, 50, 9846, 59896, 8000000000L, .25, false); ok(pl[1] == 50 && Math.abs(pl[0] - 250000L) < 10, "sol: menos tempo");
+        pl = Optics.plan(500000L, 50, 50, 9846, 59896, 8000000000L, 2.5, false); ok(pl[1] == 50 && Math.abs(pl[0] - 1250000L) < 10, "sol: mais tempo, e não mais ISO " + pl[0] + " " + pl[1]); pl = Optics.plan(2000000L, 400, 50, 9846, 59896, 8000000000L, 1.5, false); ok(pl[0] <= 4000000L && Math.abs(pl[0] * pl[1] / 1.2e9 - 1) < .02, "até ao dobro do tempo"); pl = Optics.plan(20000000L, 400, 50, 9846, 59896, 8000000000L, 2, false); ok(Math.abs(pl[0] - 20000000L) < 10 && pl[1] == 800, "à mão não se alonga"); 
+        for (int i = 0; i < 4000; i++) { Random z = new Random(i); long t = (long) Math.exp(Math.log(20000) + z.nextDouble() * 8); int is = 50 + z.nextInt(6000); double gn = .25 + z.nextDouble() * 3.7; pl = Optics.plan(t, is, 50, 9846, 20000, 8000000000L, gn, false); ok(pl[0] <= Math.max(t + 1, 8000000L) && pl[0] >= 20000 && pl[1] >= 50 && pl[1] <= 9846 && pl[0] * (double) pl[1] <= t * (double) is * gn * 1.03 + 20000 * 51.0, "plano " + i); }
+        ok(Optics.gain(.56f, 0, false) > 1.4 && Optics.gain(.56f, 0, false) < 1.45 && Optics.gain(1, .05f, false) == .25 && Optics.gain(.1f, 0, false) == 4 && Optics.gain(.97f, .001f, false) == .4, "ganho");
+        long[] sw = Optics.sweep(20000000L, 200, 6400); ok(sw[0] == 5000000L && sw[1] == 800, "varrer"); sw = Optics.sweep(40000000L, 3000, 6400); ok(sw[1] == 3200 && sw[0] < 40000000L && sw[0] > 37000000L, "varrer de noite"); sw = Optics.sweep(1000000L, 60, 6400); ok(sw[0] == 1000000L && sw[1] == 60, "varrer ao sol");
+        pl = Optics.plan(66000000L, 3200, 50, 9846, 59896, 8000000000L, .5, true); System.out.printf("tripe: %.2f s ISO %d x%d%n", pl[0] / 1e9, pl[1], pl[2]); ok(pl[0] > 2e9 && pl[0] <= 4e9 && pl[1] == 50 && Math.abs(pl[0] / 1e9 * pl[1] * 2 / (3200 * .066) - 1) < .02 && pl[2] >= 6 && pl[2] * pl[0] < 40e9, "tripé");
+        pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 8000000000L, .5, true); ok(pl[0] == 4000000000L && pl[1] > 400 && pl[1] < 600, "noite cerrada " + pl[1]); pl = Optics.plan(66000000L, 9846, 50, 9846, 59896, 1000007525L, .5, true); ok(pl[0] <= 1000007525L, "limite da lente"); ok(Optics.dim(30000000L, 416) && !Optics.dim(1000000L, 100), "pouca luz");
         System.out.println(checks + " verificações OK");
     }
 }

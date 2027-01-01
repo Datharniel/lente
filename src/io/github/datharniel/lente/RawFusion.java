@@ -131,6 +131,20 @@ final class RawFusion {
     static final int TW = 64, TH = 48;
 
     /** Reduz uma foto a TW×TH em cinzento, com recorte central; devolve o brilho médio (0..1, sRGB). */
+    /** Mede uma foto RAW: {zona mais clara, fração rebentada}, no centro que o zoom deixa ver. stride em amostras. */
+    static float[] meter(ShortBuffer b, int stride, int w, int h, float black, float white, float zoom) {
+        int[] hist = new int[1001];
+        int n = 0, x0 = (int) (w - w / zoom) / 2, y0 = (int) (h - h / zoom) / 2, at = b.position();
+        for (int y = y0; y < h - y0 - 1; y += 15) for (int x = x0; x < w - x0 - 1; x += 15, n++) {   // passo ímpar: passa pelas quatro cores
+            float v = ((b.get(at + y * stride + x) & 0xFFFF) - black) / (white - black);
+            hist[v <= 0 ? 0 : v >= 1 ? 1000 : (int) (v * 1000)]++;
+        }
+        int over = 0, c = 0, k = 1000;
+        for (int i = 970; i <= 1000; i++) over += hist[i];
+        while (k > 0 && (c += hist[k]) <= n / 1000) k--;
+        return new float[]{k / 1000f, over / (float) Math.max(1, n)};
+    }
+
     static float shrink(int[] px, int w, int h, float crop, float[] out) {
         double x0 = (w - w / crop) / 2, y0 = (h - h / crop) / 2, sx = w / crop / TW, sy = h / crop / TH, all = 0;
         for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
@@ -295,7 +309,7 @@ final class RawFusion {
             }
             progress.at(0.08f + 0.27f * (i + 1) / n);
         }
-        if (m.distortion != null && m.intrinsic != null) fit(m);
+        fit(m);   // também sem distorção: o último píxel do sensor não tem vizinhos para a cor
         final int[] size = outSize(m);
         final Linear out = new Linear(size[0], size[1]);
         out.frames = used;
@@ -362,7 +376,7 @@ final class RawFusion {
      * Aperta o enquadramento o mínimo para caber tudo dentro.
      */
     static void fit(Meta m) {
-        float zoom = m.zoom, margin = 3;
+        float zoom = m.zoom, margin = m.distortion != null && m.intrinsic != null ? 3 : 1.5f;
         float[] p = new float[2];
         for (int i = 0; i <= 100; i++) {
             m.zoom = zoom * (1 + i * 0.002f);

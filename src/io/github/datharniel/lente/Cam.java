@@ -38,7 +38,13 @@ final class Cam {
         void onCaptureEnd();
         /** Foto i de uma sequência acabada de chegar. */
         void onFrame(int type, int i, int total, byte[] data, float crop, String name);
+        /** Exposição escolhida para uma sequência RAW: {tempo, ISO, fotos}. */
+        void onPlanned(long[] plan, boolean steady);
         void onRawBurst(RawBurst burst);
+        /** Uma foto da panorâmica e o meio da exposição, no relógio dos sensores. */
+        void onPano(byte[] data, long time);
+        /** Número de caras à vista, nas selfies às cegas. */
+        void onFaces(int n);
         void onSequence(int type, List<byte[]> frames, float crop, String name);
         void onError(String message);
     }
@@ -106,8 +112,15 @@ final class Cam {
             Lens l = read(c, null);
             l.cameraId = front; l.front = true; l.flash = false;
             Range<Float> z = Api.ZOOM_RANGE == null ? null : c.get(Api.ZOOM_RANGE);
-            l.zoomMin = 1;
-            l.zoomMax = z == null ? 1 : Math.min(4, z.getUpper());
+            // O valor mostrado compara-se com a principal de trás, como nas outras lentes: quase sempre dá ,8.
+            for (Lens o : all) if (o.isMain()) {
+                float k = (o.sensorWidthMm / o.focalMm) / (l.sensorWidthMm / l.focalMm);
+                if (k > 0.5f && k < 0.95f) l.unit = Math.round(k * 10) / 10f;
+            }
+            l.ratio = l.unit;
+            l.zoomMin = l.unit * (z == null ? 1 : Math.min(1, z.getLower()));
+            l.zoomMax = l.unit * (z == null ? 1 : Math.min(5, z.getUpper()));
+            note("frente: f=" + l.focalMm + " sensor=" + l.sensorWidthMm + " unidade=" + l.unit + " zoom=" + z + " físicas=" + Api.physicalIds(c));
             videoModes(c, l);
             l.forVideo(l.zoomMin, l.zoomMax);
             all.add(l);
@@ -133,7 +146,10 @@ final class Cam {
                 note("física " + id + " razão " + l.ratio + " foco mín " + l.minFocus + " dpt");
                 // Perto de 1× e 2× são recortes do sensor principal, que o zoom do sistema já cobre.
                 if (l.ratio > 0.8f && l.ratio <= 2.6f) continue;
+                float real = l.ratio;
                 l.ratio = l.ratio < 1 ? Math.round(l.ratio * 10) / 10f : Math.round(l.ratio);
+                // Recorte 2× do sensor da teleobjetiva (8 Pro): 10, e não 9.
+                for (Lens o : all) if (o != m && Math.abs(o.focalMm / l.focalMm - 1) < 0.02f && Math.abs(real / (base / (o.sensorWidthMm / o.focalMm)) - 2) < 0.1f) l.ratio = 2 * o.ratio;
                 boolean dup = false;
                 for (Lens o : all) if (Math.abs(o.ratio / l.ratio - 1) < 0.15f) dup = true;
                 if (dup) continue;
@@ -273,6 +289,7 @@ final class Cam {
         stopVideo();
         lens = s.lens;
         regions = null; focusing = false; capturing = false; metering = false; metered = false; dropSequence();
+        faces = 0;
         if (s.video) attemptVideo(0); else attempt(0);
     }
 
@@ -415,6 +432,13 @@ final class Cam {
                         final Image i = r.acquireNextImage();
                         if (i == null) return;
                         final RawBurst sink = rawSink;
+                        if (sink != null && sink.probing) {
+                            sink.probing = false;
+                            final float[] light = sink.meter(i);
+                            i.close();
+                            main.post(new Runnable() { @Override public void run() { if (seq != null && seq.raw == sink) measured(seq, light); } });
+                            return;
+                        }
                         if (sink != null) {
                             final boolean ok = sink.add(i);
                             i.close();
@@ -480,7 +504,7 @@ final class Cam {
 
     private void apply(CaptureRequest.Builder b, boolean still) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
-        if (Api.ZOOM_RATIO != null) b.set(Api.ZOOM_RATIO, usingPhysical ? 1f : s.zoom);
+        if (Api.ZOOM_RATIO != null) b.set(Api.ZOOM_RATIO, usingPhysical ? 1f : s.zoom / lens.unit);
         if (lens.minFocus <= 0) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
         } else if (seq != null && seq.focus >= 0) {
@@ -519,6 +543,8 @@ final class Cam {
         b.set(CaptureRequest.CONTROL_AE_LOCK, seq != null && s.expAuto);
         b.set(CaptureRequest.CONTROL_AWB_LOCK, seq != null);
         b.set(CaptureRequest.CONTROL_AWB_MODE, Settings.WB_MODES[s.wb]);
+        if (s.blindSelfie() && !still && has(chars().get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES), CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE))
+            b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE);
         b.set(CaptureRequest.FLASH_MODE, s.light == Settings.LIGHT_TORCH && lens.flash ? CameraMetadata.FLASH_MODE_TORCH
                 // Com exposição manual o flash é pedido à mão, só na foto.
                 : flash && still && !s.expAuto ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
@@ -576,6 +602,7 @@ final class Cam {
                 Integer iso = r.get(CaptureResult.SENSOR_SENSITIVITY);
                 if (t != null) s.liveTimeNs = t;
                 if (iso != null) s.liveIso = iso;
+                if (s.blindSelfie()) countFaces(total, r);
                 if (focusing) {
                     Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
                     if (af == null) af = total.get(CaptureResult.CONTROL_AF_STATE);
@@ -610,6 +637,17 @@ final class Cam {
                 if (frame++ % 4 == 0) out.onLive();
             }
         };
+    }
+
+    private int faces, facesSeen, facesFor;
+
+    private void countFaces(CaptureResult logical, CaptureResult physical) {
+        android.hardware.camera2.params.Face[] f = logical.get(CaptureResult.STATISTICS_FACES);
+        if (f == null || f.length == 0) f = physical.get(CaptureResult.STATISTICS_FACES);
+        int n = f == null ? 0 : f.length;
+        facesFor = n == facesSeen ? facesFor + 1 : 0;
+        facesSeen = n;
+        if (facesFor == 6 && n != faces) { faces = n; out.onFaces(n); }
     }
 
     // ---- fotografia ----
@@ -688,9 +726,10 @@ final class Cam {
                 ByteBuffer b = i.getPlanes()[0].getBuffer();
                 final byte[] data = new byte[b.remaining()];
                 b.get(data);
+                final long time = i.getTimestamp();
                 i.close();
                 main.post(new Runnable() { @Override public void run() {
-                    if (jpegIsSequence(gen, data)) return;
+                    if (jpegIsSequence(gen, data, time)) return;
                     out.onJpeg(data, shotCrop, shotName);
                     if (gen != generation) return;
                     jpegDone = true;
@@ -702,7 +741,7 @@ final class Cam {
 
     // ---- sequências: rajada, várias fotos numa e pilha de foco ----
 
-    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, RAW_MERGE = 3, MAX_BURST = 30;
+    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, RAW_MERGE = 3, PANO = 4, MAX_BURST = 30;
 
     private static final class Seq {
         int type, total, got, failed;
@@ -714,14 +753,20 @@ final class Cam {
         long since;
         final List<byte[]> frames = new ArrayList<byte[]>();
         RawBurst raw;
+        /** A sequência RAW já arrancou; antes disso mede-se a luz. */
+        boolean launched, steady;
+        double guess;
+        long probeTime;
+        int probeIso;
+        /** Panorâmica: fotos pedidas que ainda não chegaram, quando foi a última, e a exposição {tempo, ISO}. */
+        int flying;
+        long asked, shift;
+        long[] exposure;
         /** Quanto esperar pela foto seguinte antes de desistir, em ms. */
         long patience = 5000;
     }
 
     private Seq seq;
-
-    /** Exposição da última sequência RAW: {tempo, ISO, fotos}. */
-    long[] planned;
 
     /** Acaba já uma sequência RAW longa, com as fotos que houver; false se ainda forem poucas. */
     boolean finishRaw() {
@@ -770,63 +815,47 @@ final class Cam {
     boolean canMergeRaw() { return usingRaw && lens != null && lens.manualExposure && session != null && RawBurst.room(context, rawReader.getWidth(), rawReader.getHeight(), 12); }
 
     /**
-     * Uma foto normal e a seguir uma sequência RAW com o mesmo tempo mas menos ISO: o grão é quase igual e as luzes
-     * fortes deixam de rebentar. headroom = quantas vezes menos.
+     * Uma foto normal, uma RAW para medir a luz e a seguir a sequência RAW. A exposição enche o sensor sem rebentar as
+     * luzes, em vez de seguir o automático, que foi pensado para o JPEG. guess = luz a dar se a medição falhar.
      */
-    boolean rawSequence(int headroom, boolean steady) {
+    boolean rawSequence(double guess, boolean steady) {
         if (session == null || jpegReader == null || capturing || focusing || !canMergeRaw()) return false;
-        // Com exposição manual respeita-se à letra o que a pessoa escolheu.
-        long[] plan = s.expAuto ? Optics.plan(s.liveTimeNs, s.liveIso, lens.isoMin, lens.isoMax, lens.timeMin, lens.timeMax, headroom, steady)
-                : Optics.plan(s.timeNs, s.iso, 1, lens.isoMax, lens.timeMin, lens.timeMax, 1, false);
-        final long t = plan[0];
-        final int iso = (int) plan[1], n = (int) plan[2];
-        Seq q = new Seq();
+        final Seq q = new Seq();
         q.type = RAW_MERGE;
-        q.patience = 6000 + 4 * t / 1000000L;
-        planned = plan;
+        q.patience = 6000;
         q.name = Saver.name();
-        q.total = n + 1;
+        q.total = 13;
+        q.guess = guess;
+        q.steady = steady;
         try {
             q.raw = new RawBurst(context, rawReader.getWidth(), rawReader.getHeight());
             seq = q;
             capturing = true;
-            rawSink = q.raw;
-            repeat();
             seqRotation = deviceRotation;
             q.raw.name = q.name;
             q.raw.chars = chars();
             q.raw.orientation = orientation(seqRotation);
-            q.raw.zoom = usingPhysical ? s.appCrop() : s.zoom;
+            q.raw.zoom = usingPhysical ? s.appCrop() : s.zoom / lens.unit;
+            q.raw.probing = s.expAuto;
+            rawSink = q.raw;
+            repeat();
             session.capture(still(), sequenceCallback(q), main);
-            List<CaptureRequest> all = new ArrayList<CaptureRequest>();
-            for (int i = 0; i < n; i++) {
+            if (s.expAuto) {
                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
                 b.addTarget(rawReader.getSurface());
                 apply(b, true);
-                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
-                b.set(CaptureRequest.CONTROL_AE_LOCK, false);
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-                b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, t));
-                b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
                 if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
-                all.add(b.build());
-            }
-            final RawBurst raw = q.raw;
-            final Seq mine = q;
-            session.captureBurst(all, new CameraCaptureSession.CaptureCallback() {
-                @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest r, TotalCaptureResult total) {
-                    if (raw.result == null) raw.logical = total;
-                    if (raw.result == null) raw.result = usingPhysical ? Api.physical(total, lens.physicalId) : total;
-                }
-                @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
-                    if (seq != mine) return;
-                    note("raw, foto falhou: " + f.getReason());
-                    mine.failed++;
-                    advance();
-                }
-            }, main);
-            note("raw: " + n + " fotos, t=" + t + " iso=" + iso + " folga=" + headroom + " parado=" + steady);
+                session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest r, TotalCaptureResult total) {
+                        CaptureResult p = usingPhysical ? Api.physical(total, lens.physicalId) : total;
+                        Long t = p.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                        Integer iso = p.get(CaptureResult.SENSOR_SENSITIVITY);
+                        if (t != null && iso != null) { q.probeTime = t; q.probeIso = iso; }
+                    }
+                    @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) { measured(q, null); }
+                }, main);
+                main.postDelayed(new Runnable() { @Override public void run() { measured(q, null); } }, 1500 + 3 * s.liveTimeNs / 1000000L);
+            } else launch(q, new long[]{s.timeNs, s.iso, Optics.shots(s.timeNs)});   // em manual respeita-se à letra
             watch(q, 0);
             return true;
         } catch (Exception e) {
@@ -837,6 +866,138 @@ final class Cam {
             update();
             return false;
         }
+    }
+
+    private void measured(Seq q, float[] light) {
+        if (seq != q || q.launched) return;
+        double gain = light == null ? q.guess : Optics.gain(light[0], light[1], q.steady);
+        long t = q.probeTime > 0 ? q.probeTime : s.liveTimeNs;
+        int iso = q.probeIso > 0 ? q.probeIso : s.liveIso;
+        note("raw: medida t=" + t + " iso=" + iso + (light == null ? " sem medição" : " claro=" + light[0] + " rebentado=" + light[1]) + " ganho=" + gain + " parado=" + q.steady);
+        try { launch(q, Optics.plan(t, iso, lens.isoMin, lens.isoMax, lens.timeMin, lens.timeMax, gain, q.steady)); }
+        catch (Exception e) { note("raw: " + e); endSequence(); }
+    }
+
+    private void launch(final Seq q, long[] plan) throws CameraAccessException {
+        q.launched = true;
+        final long t = plan[0];
+        final int iso = (int) plan[1], n = (int) plan[2];
+        q.total = n + 1;
+        q.patience = 6000 + 4 * t / 1000000L;
+        List<CaptureRequest> all = new ArrayList<CaptureRequest>();
+        for (int i = 0; i < n; i++) {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            b.addTarget(rawReader.getSurface());
+            apply(b, true);
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+            b.set(CaptureRequest.CONTROL_AE_LOCK, false);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, t));
+            b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+            if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
+            all.add(b.build());
+        }
+        final RawBurst raw = q.raw;
+        session.captureBurst(all, new CameraCaptureSession.CaptureCallback() {
+            @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest r, TotalCaptureResult total) {
+                if (raw.result == null) raw.logical = total;
+                if (raw.result == null) raw.result = usingPhysical ? Api.physical(total, lens.physicalId) : total;
+            }
+            @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
+                if (seq != q) return;
+                note("raw, foto falhou: " + f.getReason());
+                q.failed++;
+                advance();
+            }
+        }, main);
+        note("raw: " + n + " fotos, t=" + t + " iso=" + iso);
+        out.onPlanned(plan, q.steady);
+    }
+
+    // ---- panorâmica ----
+
+    /** Prende luz, cor e foco até ao fim. As fotos pedem-se uma a uma com panoShot; null se não der agora. */
+    Panorama.Camera startPano() {
+        if (session == null || jpegReader == null || capturing || focusing) return null;
+        try {
+            Seq q = new Seq();
+            q.type = PANO;
+            q.name = Saver.name();
+            q.total = Integer.MAX_VALUE;
+            if (lens.minFocus > 0) q.focus = s.focusAuto ? s.liveFocusPos : s.focusPos;
+            long t = s.expAuto ? s.liveTimeNs : s.timeNs;
+            if (lens.manualExposure) q.exposure = s.expAuto ? Optics.sweep(t, s.liveIso, lens.isoMax) : new long[]{s.timeNs, s.iso};
+            if (q.exposure != null) t = q.exposure[0];
+            Integer clock = logical.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+            boolean same = clock != null && clock == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+            q.shift = t / 2 + (same ? 0 : android.os.SystemClock.elapsedRealtimeNanos() - System.nanoTime());
+            Panorama.Camera c = new Panorama.Camera();
+            c.w = jpegReader.getWidth(); c.h = jpegReader.getHeight();
+            CameraCharacteristics k = chars();
+            Rect active = k.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            Size all = k.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+            double f = lens.focalMm / lens.sensorWidthMm * (all != null && active != null && active.width() > 0 ? all.getWidth() / (double) active.width() : 1);
+            float[] in = k.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+            Rect pre = k.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+            if (in != null && in.length > 0 && pre != null && Math.abs(in[0] / pre.width() / f - 1) < 0.15) f = in[0] / pre.width();
+            c.focal = f * c.w * (usingPhysical ? 1 : s.zoom / lens.unit);
+            Integer so = logical.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            c.toDevice = Panorama.toDevice(so == null ? 90 : so, lens.front);
+            c.exposure = t / 1e9;
+            c.name = q.name;
+            int turn = orientation(deviceRotation);
+            c.exif = turn == 90 ? 6 : turn == 180 ? 3 : turn == 270 ? 8 : 1;
+            seq = q;
+            capturing = true;
+            repeat();
+            note("panorâmica: " + c.w + "x" + c.h + " focal=" + c.focal + " t=" + t + " iso=" + (q.exposure == null ? 0 : q.exposure[1]) + " relógio=" + clock);
+            return c;
+        } catch (Exception e) { note("panorâmica: " + e); seq = null; capturing = false; update(); return null; }
+    }
+
+    /** Pede uma foto já; false se ainda houver duas a caminho. */
+    boolean panoShot() {
+        final Seq q = seq;
+        if (q == null || q.type != PANO || session == null) return false;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (q.flying > 0 && now - q.asked > 3000) q.flying = 0;
+        if (q.flying >= 2) return false;
+        try {
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            b.addTarget(jpegReader.getSurface());
+            apply(b, true);
+            if (q.exposure != null) {
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                b.set(CaptureRequest.CONTROL_AE_LOCK, false);
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, q.exposure[0]);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, (int) q.exposure[1]);
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, q.exposure[0]));
+            }
+            if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
+            b.set(CaptureRequest.JPEG_ORIENTATION, 0);
+            b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
+            session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
+                    if (seq != q) return;
+                    note("panorâmica, foto falhou: " + f.getReason());
+                    q.flying--;
+                    if (q.stopping && q.flying <= 0) endSequence();
+                }
+            }, main);
+            q.flying++;
+            q.asked = now;
+            return true;
+        } catch (Exception e) { note("panorâmica: " + e); return false; }
+    }
+
+    /** Acaba depois de chegarem as fotos pedidas. */
+    void stopPano() {
+        final Seq q = seq;
+        if (q == null || q.type != PANO) return;
+        q.stopping = true;
+        if (q.flying <= 0) endSequence();
+        else main.postDelayed(new Runnable() { @Override public void run() { if (seq == q) endSequence(); } }, 2500);
     }
 
     void stopBurst() { if (seq != null && seq.type == BURST) seq.stopping = true; }
@@ -889,10 +1050,15 @@ final class Cam {
         };
     }
 
-    private boolean jpegIsSequence(int gen, byte[] data) {
+    private boolean jpegIsSequence(int gen, byte[] data, long time) {
         if (single) { single = false; return false; }
         if (seq == null) return true;   // resto de uma sequência que já acabou
-        if (gen == generation) sequenceFrame(data);
+        if (gen != generation) return true;
+        if (seq.type != PANO) { sequenceFrame(data); return true; }
+        seq.flying--;
+        seq.got++;
+        out.onPano(data, time + seq.shift);
+        if (seq != null && seq.stopping && seq.flying <= 0) endSequence();
         return true;
     }
 
@@ -959,7 +1125,7 @@ final class Cam {
     String diagnostics(List<Lens> lenses) {
         StringBuilder b = new StringBuilder("Lente · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE + "\n");
         for (Lens l : lenses)
-            b.append(l.front ? "frente " : "").append(l.ratio).append("x id=").append(l.cameraId).append('/').append(l.physicalId).append(" foco=").append(l.minFocus)
+            b.append(l.front ? "frente " : "").append(l.zoomMin).append(l.ratio == l.zoomMin ? "" : "/" + l.ratio).append("x id=").append(l.cameraId).append('/').append(l.physicalId).append(" foco=").append(l.minFocus)
                     .append(" calibrado=").append(l.focusCalibrated).append(" iso=").append(l.isoMin).append('-').append(l.isoMax)
                     .append(" tempo=").append(l.timeMin).append('-').append(l.timeMax).append(" zoom=").append(l.zoomMax)
                     .append(" raw=").append(l.raw).append(" flash=").append(l.flash).append('\n');

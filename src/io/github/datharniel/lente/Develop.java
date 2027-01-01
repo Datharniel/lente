@@ -11,7 +11,12 @@ final class Develop {
         float target = -1;
         /** Quanto grão tirar: 0 nada, 1 tudo o que se conseguir. */
         float luma = 0.7f, chroma = 1;
-        float sharpen = 0.7f, shadows = 1, saturation = 1.06f;
+        /** Contraste de texturas: 0 = tal como foram vistas. */
+        float clarity = 0.22f;
+        float sharpen = 0.8f, shadows = 1, saturation = 1.06f;
+        /** Brilhos (0..255, por ordem) da foto normal da mesma cena; a revelação aproxima-se da distribuição deles. */
+        float[] reference;
+        float match = 0.6f;
         /** Só para medir: sem tons nem nitidez, com este ganho. */
         float plain = 0;
     }
@@ -59,6 +64,8 @@ final class Develop {
         if (look.luma > 0) {
             char[] a = luma, b = new char[luma.length];
             int steps = 0;
+            despeckle(a, b, w, h, in.grain, (w + 1) / 2, sigmaL);
+            { char[] t = a; a = b; b = t; }
             // Nas sombras em que o sinal mal se distingue do grão, o filtro aperta: ali não há detalhe a perder.
             float[] weak = Fusion.blur2(half, hw, hh, 2);
             for (int i = 0; i < weak.length; i++) {
@@ -163,13 +170,40 @@ final class Develop {
 
     private static float sq(float x) { return x * x; }
 
+    /**
+     * Onde algo se mexeu só há uma foto, e o grão dela traz pontos isolados que o filtro seguinte não apaga por serem
+     * demasiado diferentes dos vizinhos. Aqui encostam-se ao segundo vizinho mais extremo. Onde há várias fotos
+     * juntas não se mexe: um ponto pode ser uma estrela.
+     */
+    private static void despeckle(final char[] l, final char[] out, final int w, final int h, final byte[] grain, final int gw, final float sigma) throws Exception {
+        Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
+                int i = y * w + x, c = l[i];
+                out[i] = (char) c;
+                float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f;
+                if (n < 0.45f || x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+                int lo = 65535, lo2 = 65535, hi = 0, hi2 = 0;
+                for (int j = -w; j <= w; j += w) for (int q = -1; q <= 1; q++) {
+                    if ((j | q) == 0) continue;
+                    int v = l[i + j + q];
+                    if (v < lo) { lo2 = lo; lo = v; } else if (v < lo2) lo2 = v;
+                    if (v > hi) { hi2 = hi; hi = v; } else if (v > hi2) hi2 = v;
+                }
+                float k = Math.min(1, (n - 0.45f) * 5);
+                if (c < lo2) out[i] = (char) (c + (lo2 - c) * k); else if (c > hi2) out[i] = (char) (c + (hi2 - c) * k);
+            }
+        } });
+    }
+
     private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength,
                              final float[] weak, final int hw, final int hh) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f + 0.01f;
-                float d0 = weak[Math.min(hh - 1, y >> 1) * hw + Math.min(hw - 1, x >> 1)], amount = strength + (1 - strength) * d0;
+                float d0 = weak[Math.min(hh - 1, y >> 1) * hw + Math.min(hw - 1, x >> 1)];
+                // Uma só foto tem mais grão do que o resto da imagem: limpa-se quase por completo, para não se notar a emenda.
+                float amount = strength <= 0 && d0 <= 0 ? 0 : strength + (1 - strength) * Math.max(d0, strength > 0 ? Math.min(0.8f, Math.max(0, (n - 0.45f) * 3)) : 0);
                 if (amount <= 0.01f) { out[i] = l[i]; continue; }
                 float fall = step == 1 ? 1 : step == 2 ? 1.6f : step == 4 ? 2.6f : 4;
                 float k2 = 1 / sq((2.4f + 0.5f * d0) * sigma * n * SCALE / (fall + (1.3f - fall) * d0) + 1);
@@ -232,13 +266,13 @@ final class Develop {
         /** Base local em log2, como a·l + b (filtro guiado), em baixa resolução. */
         final float[] a, b;
         float exposure;
-        final float shadows, saturation;
+        final float shadows, saturation, clarity;
         /** Abaixo disto é tudo grão: as curvas não o tratam como luz. */
         final float floor;
 
         Tone(char[] l, float[] u, float[] v, int fw, int fh, int hw, int hh, RawFusion.Meta m, float bias, int frames, Look look) {
             w = Math.max(2, fw / D); h = Math.max(2, fh / D);
-            shadows = look.shadows; saturation = look.saturation;
+            shadows = look.shadows; saturation = look.saturation; clarity = look.clarity;
             floor = 5e-5f + 0.06f * bias / (float) Math.sqrt(Math.max(1, frames));
             float[] lum = new float[w * h];
             float[] c = m.ccm;
@@ -264,6 +298,53 @@ final class Develop {
             float target = look.target > 0 ? Math.max(0.12f, Math.min(0.62f, look.target)) : 0.42f;
             for (int round = 0; round < 3; round++) { expose(lum, target); levels(lum); }
             expose(lum, target);
+            if (look.reference != null && look.reference.length > 200) follow(lum, look.reference, look.match);
+        }
+
+        /** Curva final, em sRGB, de 256 passos; null = nenhuma. */
+        private float[] curve;
+
+        /**
+         * Aproxima a distribuição de brilhos à da foto normal, que já traz o gosto do fabricante para esta cena, sem
+         * lhe herdar os defeitos: nunca empurra luzes para o branco e a inclinação fica entre limites.
+         */
+        private void follow(float[] lum, float[] ref, float amount) {
+            float[] v = new float[lum.length];
+            for (int i = 0; i < v.length; i++) v[i] = level(tone(lum, i));
+            Arrays.sort(v);
+            float[] c = new float[257];
+            int k = 0;
+            for (int i = 0; i <= 256; i++) {
+                float x = i / 256f;
+                while (k < v.length && v[k] < x) k++;
+                float q = k / (float) v.length * (ref.length - 1);
+                int j = Math.min(ref.length - 2, (int) q);
+                float y = (ref[j] + (ref[j + 1] - ref[j]) * (q - j)) / 255f;
+                c[i] = x + (y - x) * amount;
+            }
+            // Fora do que a cena tem, a curva segue a direito até ao preto e ao branco.
+            int a = Math.max(1, (int) (v[(int) (v.length * 0.01f)] * 256)), b = Math.min(255, (int) (v[(int) (v.length * 0.99f)] * 256));
+            for (int i = 0; i < a; i++) c[i] = c[a] * i / a;
+            float top = Math.min(1, Math.max(c[b], 0.97f));
+            for (int i = b + 1; i <= 256; i++) c[i] = c[b] + (top - c[b]) * (i - b) / (256f - b);
+            // Alisa e limita a inclinação.
+            for (int round = 0; round < 3; round++) {
+                float[] s = c.clone();
+                for (int i = 1; i < 256; i++) { float m = 0; int n = 0; for (int j = Math.max(0, i - 8); j <= Math.min(256, i + 8); j++) { m += c[j]; n++; } s[i] = m / n; }
+                c = s;
+            }
+            curve = new float[257];
+            curve[0] = 0;
+            for (int i = 1; i <= 256; i++) curve[i] = curve[i - 1] + Math.max(0.45f, Math.min(1.9f, (c[i] - c[i - 1]) * 256)) / 256;
+            // Se os limites desviaram a curva, acerta-se o meio da cena.
+            float mid = v[v.length / 2], off = at(c, mid) - at(curve, mid);
+            for (int i = 1; i <= 256; i++) { float x = i / 256f; curve[i] = Math.max(0, Math.min(1, curve[i] + off * Math.min(1, 4 * x) * Math.min(1, 4 * (1 - x)))); }
+        }
+
+        private static float at(float[] c, float x) {
+            x = Math.max(0, Math.min(0.99999f, x)) * 256;
+            int i = (int) x;
+            return c[i] + (c[i + 1] - c[i]) * (x - i);
         }
 
         /** Preto e branco da fotografia, em sRGB: r' = (r - black) · stretch. */
@@ -316,7 +397,9 @@ final class Develop {
             int ix = (int) gx, iy = (int) gy, i = iy * w + ix;
             float fx = gx - ix, fy = gy - iy, w0 = (1 - fx) * (1 - fy), w1 = fx * (1 - fy), w2 = (1 - fx) * fy, w3 = fx * fy;
             float ka = a[i] * w0 + a[i + 1] * w1 + a[i + w] * w2 + a[i + w + 1] * w3, kb = b[i] * w0 + b[i + 1] * w1 + b[i + w] * w2 + b[i + w + 1] * w3;
-            float k = (float) Math.exp(gain(ka * l + kb) * 0.6931472f);
+            // O que se afasta da luz da zona é textura: realça-se um pouco, menos onde já só há grão.
+            float base = ka * l + kb, detail = Math.max(-1.2f, Math.min(1.2f, l - base)) * clarity * real;
+            float k = (float) Math.exp((gain(base) + detail) * 0.6931472f);
             r *= k; g *= k; bl *= k; lum *= k;
             // Nas sombras profundas a cor já não é informação, é grão.
             float sat = saturation * Math.min(1, 0.55f + lum * 22) * real;
@@ -329,7 +412,14 @@ final class Develop {
                 r = r * q; g = g * q; bl = bl * q;
                 r += (t - r) * wash; g += (t - g) * wash; bl += (t - bl) * wash;
             }
-            return 0xFF000000 | b8((srgb(r) - black) * stretch * 255 + dither) << 16 | b8((srgb(g) - black) * stretch * 255 + dither) << 8 | b8((srgb(bl) - black) * stretch * 255 + dither);
+            r = (srgb(r) - black) * stretch; g = (srgb(g) - black) * stretch; bl = (srgb(bl) - black) * stretch;
+            if (curve != null) {
+                // Na luminância, e a cor acompanha; por canal as cores fortes mudavam de tom.
+                float y0 = Math.max(0.002f, 0.2126f * r + 0.7152f * g + 0.0722f * bl), y1 = at(curve, y0), q = y1 / y0;
+                float s = q > 1 ? 1 + (q - 1) * 0.55f : q + (1 - q) * 0.35f;
+                r = y1 + (r - y0) * s; g = y1 + (g - y0) * s; bl = y1 + (bl - y0) * s;
+            }
+            return 0xFF000000 | b8(r * 255 + dither) << 16 | b8(g * 255 + dither) << 8 | b8(bl * 255 + dither);
         }
     }
 }

@@ -119,13 +119,15 @@ final class Video {
 
     private void close() { if (file != null) { try { file.close(); } catch (IOException e) { /* já fechado */ } file = null; } }
 
-    static Bitmap thumb(Context c, Uri u) {
+    static Bitmap thumb(Context c, Uri u) { return thumb(c, u, 320); }
+
+    static Bitmap thumb(Context c, Uri u, int side) {
         MediaMetadataRetriever m = new MediaMetadataRetriever();
         try {
             m.setDataSource(c, u);
             Bitmap b = m.getFrameAtTime();
             if (b == null) return null;
-            float k = 320f / Math.min(b.getWidth(), b.getHeight());
+            float k = side / (float) Math.min(b.getWidth(), b.getHeight());
             return Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * k), Math.round(b.getHeight() * k), true);
         } catch (RuntimeException e) { return null; } finally { try { m.release(); } catch (Exception e) { /* nada a fazer */ } }
     }

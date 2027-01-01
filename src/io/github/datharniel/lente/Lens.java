@@ -1,6 +1,6 @@
 package io.github.datharniel.lente;
 
-/** Uma câmara física traseira e o que ela consegue fazer. */
+/** Uma câmara e o que ela consegue fazer. */
 final class Lens implements Cloneable {
     /** null = câmara principal, usada pela câmara lógica com o zoom do sistema. */
     String physicalId;
@@ -9,6 +9,8 @@ final class Lens implements Cloneable {
     boolean front, flash;
     /** Ampliação face à principal (0,5 / 1 / 5...). */
     float ratio = 1;
+    /** Ampliação desta câmara quando o zoom do sistema está em 1. */
+    float unit = 1;
     float focalMm, sensorWidthMm;
     /** Dioptrias à distância mínima; 0 = foco fixo. */
     float minFocus;

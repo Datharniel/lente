@@ -59,6 +59,19 @@ final class RawBurst {
 
     static boolean room(Context c, int w, int h, int frames) { return c.getCacheDir().getUsableSpace() > 2L * w * h * frames + 400000000L; }
 
+    /** A próxima foto a chegar serve só para medir a luz. */
+    volatile boolean probing;
+
+    /** Mede a luz de uma foto sem a guardar: {zona mais clara, fração rebentada}, ou null. */
+    float[] meter(Image i) {
+        try {
+            Integer white = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+            BlackLevelPattern p = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+            Image.Plane a = i.getPlanes()[0];
+            return RawFusion.meter(a.getBuffer().order(ByteOrder.nativeOrder()).asShortBuffer(), a.getRowStride() / 2, i.getWidth(), i.getHeight(), p == null ? 0 : p.getOffsetForIndex(0, 0), white, Math.max(1, zoom));
+        } catch (RuntimeException e) { error = "medir: " + e; return null; }
+    }
+
     /** Corre na thread da câmara; tem de ser rápido para não faltarem buffers. */
     synchronized boolean add(Image i) {
         if (closed) return false;

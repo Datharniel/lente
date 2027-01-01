@@ -44,13 +44,13 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService saver = Executors.newSingleThreadExecutor();
     private final ExecutorService peaker = Executors.newSingleThreadExecutor();
+    private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private Cam cam;
     private Hud hud;
     private TextureView texture;
     private OrientationEventListener orientation;
     private List<Lens> lenses = new ArrayList<Lens>();
     private Uri last;
-    private String lastType = "image/jpeg";
     private int savedFlash;
     private boolean micAsked;
     private boolean rawSaving, resumed, asked, peakBusy, peakingBeforeMacro;
@@ -66,6 +66,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cam = new Cam(this, s, this);
         RawBurst.clean(this);
+        PanoShoot.clean(this);
         SharedPreferences p = getPreferences(MODE_PRIVATE);
         s.grid = p.getBoolean("grid", false);
         s.peaking = p.getBoolean("peaking", false);
@@ -93,11 +94,16 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud = new Hud(this, s, this) ;
         hud.accent = Api.accent(getResources());
         root.addView(hud, new FrameLayout.LayoutParams(-1, -1));
+        viewer = new Viewer(this, album);
+        viewer.setVisibility(View.GONE);
+        root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets i) {
-                hud.setInsets(i.getSystemWindowInsetTop(), i.getSystemWindowInsetBottom());
+                insetTop = i.getSystemWindowInsetTop(); insetBottom = i.getSystemWindowInsetBottom();
+                hud.setInsets(insetTop, insetBottom);
+                turnViewer();
                 placeTexture();
                 return i;
             }
@@ -117,7 +123,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 diff = Math.min(diff, 360 - diff);
                 if (diff < 60) return;   // histerese, para não saltar a meio
                 int r = Math.round(o / 90f) * 90 % 360;
-                if (r != cam.deviceRotation) { cam.deviceRotation = r; hud.setDeviceRotation(r); }
+                if (r != cam.deviceRotation) { cam.deviceRotation = r; hud.setDeviceRotation(r); turnViewer(); }
             }
         };
     }
@@ -142,6 +148,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         main.post(peakLoop);
         listenLevel();
         checkUpdate();
+        if (viewing) openAlbum(); else latest();
     }
 
     @Override protected void onPause() {
@@ -149,6 +156,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         orientation.disable();
         main.removeCallbacks(peakLoop);
         sensors.unregisterListener(this);
+        endPano();   // junta o que já houver
+        if (tone != null) { tone.release(); tone = null; }
         hud.burst = 0;
         hud.shotProgress = -1;
         stopCountdown();
@@ -166,7 +175,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         super.onPause();
     }
 
-    @Override protected void onDestroy() { saver.shutdown(); peaker.shutdown(); super.onDestroy(); }
+    @Override protected void onDestroy() { saver.shutdown(); peaker.shutdown(); loader.shutdown(); super.onDestroy(); }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
         if (code != 1) return;   // microfone: sem ele grava-se sem som
@@ -177,6 +186,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private void needPermission() { hud.message = "Toca para dar acesso à câmara"; hud.invalidate(); }
 
     private void begin() {
+        if (viewing) return;
         hud.message = null;
         try {
             if (lenses.isEmpty()) { lenses = cam.discover(); if (!lenses.isEmpty()) s.build(lenses); }
@@ -190,7 +200,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     // ---- visor ----
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
-        if (resumed && !lenses.isEmpty()) cam.start(t);
+        if (resumed && !viewing && !lenses.isEmpty()) cam.start(t);
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) { cam.stop(); return true; }
@@ -207,7 +217,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         @Override public void run() {
             if (!resumed) return;
             main.postDelayed(this, 90);
-            if (!(s.peaking || s.zebra || s.histogram) || peakBusy || !texture.isAvailable() || texture.getWidth() < 10) return;
+            if (viewing || !(s.peaking || s.zebra || s.histogram) || peakBusy || !texture.isAvailable() || texture.getWidth() < 10) return;
             final int sw = s.video ? 270 : 360;
             if (small == null || small.getWidth() != sw) small = Bitmap.createBitmap(sw, 480, Bitmap.Config.ARGB_8888);
             texture.getBitmap(small);
@@ -234,6 +244,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         onTick();
         Lens before = s.lens;
         boolean was = s.isMacro();
+        stopCountdown();
         s.select(i);
         changed(before, was);
     }
@@ -241,6 +252,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     private void changed(Lens before, boolean was) {
         if (s.isMacro() && !was) { peakingBeforeMacro = s.peaking; s.peaking = true; hud.showToast("Macro: aproxima até os contornos acenderem"); }
         else if (!s.isMacro() && was) s.peaking = peakingBeforeMacro;
+        if (s.frontLens() && s.light == Settings.LIGHT_TORCH) s.light = Settings.LIGHT_OFF;
+        if (s.blindSelfie() && s.lens != before) explainBlind();
         cam.cancelFocus();
         if (s.lens != before) { hud.switching(true); cam.configure(); } else onSettings();
         hud.invalidate();
@@ -282,23 +295,22 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             case Hud.T_SAMPLE: hud.sheet = Hud.NONE; onSample(); break;
             case Hud.T_TORCH:
                 if (s.video) {
-                    if (s.front) { hud.showToast("A câmara da frente não tem luz"); break; }
+                    if (s.frontLens()) { hud.showToast("A câmara da frente não tem luz"); break; }
                     s.light = s.light == Settings.LIGHT_TORCH ? Settings.LIGHT_OFF : Settings.LIGHT_TORCH;
                     cam.update();
                     hud.showToast(s.light == Settings.LIGHT_TORCH ? "Luz contínua" : "Luz desligada");
                     break;
                 }
-                s.light = s.front ? (s.light == Settings.LIGHT_OFF ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF) : (s.light + 1) % 3;
+                s.light = s.frontLens() ? (s.light == Settings.LIGHT_OFF ? Settings.LIGHT_FLASH : Settings.LIGHT_OFF) : (s.light + 1) % 3;
                 cam.update();
                 hud.showToast(s.light == Settings.LIGHT_OFF ? "Flash desligado" : s.light == Settings.LIGHT_TORCH ? "Luz contínua"
-                        : s.front ? "Flash com o ecrã" : s.mode == Settings.PHOTO ? "Flash ligado" : "O flash só dispara em Foto. Aqui usa a luz contínua");
+                        : s.frontLens() ? "Flash com o ecrã" : s.mode == Settings.PHOTO ? "Flash ligado" : "O flash só dispara em Foto. Aqui usa a luz contínua");
                 break;
             case Hud.T_FLIP: {
                 Lens before = s.lens;
                 boolean was = s.isMacro();
                 stopCountdown();
                 if (!s.flip()) break;
-                if (s.front && s.light == Settings.LIGHT_TORCH) s.light = Settings.LIGHT_OFF;
                 hud.peakBitmap = null;
                 changed(before, was);
                 break;
@@ -318,13 +330,13 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 break;
             case Hud.T_MODE:
                 stopCountdown();
-                s.mode = (s.mode + 1) % 3;
+                s.mode = (s.mode + 1) % Settings.MODES.length;
                 if (cam.modeChanged()) hud.switching(true);
                 listenLevel();
                 if (s.mode == Settings.STACK) {
                     if (s.lens != null && s.lens.minFocus <= 0) hud.showToast("Esta lente tem foco fixo: a pilha não funciona");
                     else { s.tab = Settings.FOCUS; hud.showToast("Foca o ponto mais próximo e marca o início"); }
-                } else hud.showToast(s.mode == Settings.CLEAN ? "Junta várias RAW. Num tripé, faz exposições longas" : "Foto normal. Prende o botão para rajada");
+                } else hud.showToast(s.mode == Settings.PANO ? "Carrega, roda devagar e carrega para acabar" : s.mode == Settings.CLEAN ? "Junta várias RAW. Num tripé, faz exposições longas" : "Foto normal. Prende o botão para rajada");
                 break;
             case Hud.T_RAW:
                 if (s.lens != null && !s.lens.raw && !s.raw) { hud.showToast("Esta lente não dá RAW"); break; }
@@ -401,7 +413,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         final Context app = getApplicationContext();
         saver.execute(new Runnable() { @Override public void run() {
             final Bitmap t = Video.thumb(app, video);
-            main.post(new Runnable() { @Override public void run() { last = video; lastType = "video/mp4"; hud.thumb = t; hud.showToast("Vídeo guardado"); } });
+            main.post(new Runnable() { @Override public void run() { last = video; hud.thumb = t; hud.showToast("Vídeo guardado"); } });
         } });
     }
 
@@ -419,6 +431,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     @Override public void onShutter() {
+        if (pano != null) { finishPano(); return; }
         if (countdown > 0) { stopCountdown(); return; }
         if (hud.busy) {
             if (hud.shotProgress >= 0 && cam.finishRaw()) hud.showToast("Acabo com as que já tenho");
@@ -426,7 +439,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         }
         if (cam.isRecording()) { toggleVideo(); return; }
         // No tripé, dois segundos para o toque no ecrã deixar de abanar o telemóvel.
-        int wait = s.timer > 0 ? s.timer : tripodNow() && cam.canMergeRaw() ? 2 : 0;
+        int wait = s.timer > 0 ? s.timer : s.blindSelfie() ? 3 : tripodNow() && cam.canMergeRaw() ? 2 : 0;
         if (wait > 0) { countdown = wait; main.post(count); } else shoot();
     }
 
@@ -434,6 +447,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         @Override public void run() {
             hud.countdown = countdown;
             hud.invalidate();
+            if (s.blindSelfie()) beep(countdown == 0 ? android.media.ToneGenerator.TONE_PROP_ACK : android.media.ToneGenerator.TONE_PROP_BEEP);
             if (countdown == 0) { shoot(); return; }
             onTick();
             countdown--;
@@ -458,7 +472,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     private void shoot() {
         if (s.video) { toggleVideo(); return; }
-        if (s.front && s.light == Settings.LIGHT_FLASH && !joining) {
+        if (s.frontLens() && s.light == Settings.LIGHT_FLASH && !joining && s.mode != Settings.PANO) {
             // O ecrã acende e a exposição tem tempo de se adaptar.
             hud.busy = true;
             screenFlash(true);
@@ -467,13 +481,14 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     private void take() {
+        if (s.mode == Settings.PANO) { startPano(); return; }
         if (s.mode != Settings.PHOTO) {
             if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
             boolean stack = s.mode == Settings.STACK;
             if (stack && s.stackPositions() == null) { hud.showToast("Esta lente tem foco fixo: a pilha não funciona"); return; }
-            boolean started = !stack && cam.canMergeRaw() && cam.rawSequence(brightSpots() ? 4 : 2, tripodNow());
+            boolean started = !stack && cam.canMergeRaw() && cam.rawSequence(brightSpots() ? 0.25 : 0.5, tripodNow());
             if (started) lastRaw = null;
-            if (started || cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast(started && tripodNow() ? "Tripé: " + cam.planned[2] + " fotos de " + Optics.timeLabel(cam.planned[0]) + ". Toca para acabar antes" : "Segura firme"); hud.invalidate(); }
+            if (started || cam.sequence(stack ? Cam.FOCUS_STACK : Cam.MERGE)) { hud.busy = true; hud.shotProgress = 0; hud.showToast("Segura firme"); hud.invalidate(); }
             return;
         }
         if (cam.capture()) {
@@ -503,14 +518,19 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 final double sharp = BitmapImg.sharpness(data);
                 final Bitmap t = Saver.thumb(data);
                 main.post(new Runnable() { @Override public void run() {
-                    if (sharp > bestSharpness) { bestSharpness = sharp; bestFrame = i + 1; last = u; lastType = "image/jpeg"; hud.thumb = t; hud.invalidate(); }
+                    if (sharp > bestSharpness) { bestSharpness = sharp; bestFrame = i + 1; last = u; hud.thumb = t; hud.invalidate(); }
                 } });
             } catch (Throwable e) { failed(e); }
         } });
     }
 
+    @Override public void onPlanned(long[] plan, boolean steady) {
+        if (steady) hud.showToast("Tripé: " + plan[2] + " fotos de " + Optics.timeLabel(plan[0]) + ". Toca para acabar antes");
+    }
+
     @Override public void onSequence(final int type, final List<byte[]> frames, final float crop, final String name) {
         hud.shotProgress = -1;
+        if (type == Cam.PANO) { endPano(); return; }
         if (type == Cam.BURST) {
             // Depois de tudo gravado, a miniatura abre a mais nítida.
             saver.execute(new Runnable() { @Override public void run() { main.post(new Runnable() { @Override public void run() {
@@ -546,7 +566,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             main.post(new Runnable() { @Override public void run() {
                 joining = false;
                 hud.joinProgress = -1;
-                if (uri != null) { last = uri; lastType = "image/jpeg"; hud.thumb = thumb; hud.showToast(ok ? n + " fotos juntas numa" : "Não consegui juntar, gravei a primeira"); }
+                if (uri != null) { last = uri; hud.thumb = thumb; hud.showToast(ok ? n + " fotos juntas numa" : "Não consegui juntar, gravei a primeira"); }
                 hud.invalidate();
             } });
         } });
@@ -596,7 +616,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 joining = false;
                 hud.joinProgress = -1;
                 if (b.meta != null) lastRaw = b;
-                if (uri != null) { last = uri; lastType = "image/jpeg"; hud.thumb = thumb; hud.showToast(done != null ? done.frames + " fotos RAW juntas" : "O RAW falhou, gravei a foto normal"); }
+                if (uri != null) { last = uri; hud.thumb = thumb; hud.showToast(done != null ? done.frames + " fotos RAW juntas" : "O RAW falhou, gravei a foto normal"); }
                 else hud.showToast("Não consegui tirar as fotos");
                 if (done == null) report("O motor RAW falhou");
                 hud.invalidate();
@@ -907,15 +927,252 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     @Override public void onBackPressed() {
+        if (viewing) { closeAlbum(); return; }
         if (hud.sheet != Hud.NONE) { hud.sheet = Hud.NONE; hud.invalidate(); } else super.onBackPressed();
     }
 
-    @Override public void onThumb() {
-        try {
-            if (last != null) startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(last, lastType)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (Exception e) { hud.showToast("Não encontrei uma app de galeria"); }
+    // ---- panorâmicas ----
+
+    private PanoShoot pano;
+
+    private void startPano() {
+        if (joining) { hud.showToast("Ainda estou a juntar a anterior"); return; }
+        if (PanoShoot.sensor(sensors) == null) { hud.showToast("Este telemóvel não tem giroscópio"); return; }
+        if (s.appCrop() > 1.01f) { s.zoom = s.lens.ratio; onSettings(); }   // a panorâmica usa a lente inteira
+        Panorama.Camera c = cam.startPano();
+        if (c == null) return;
+        hud.busy = true;
+        hud.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        pano = new PanoShoot(cam, hud, texture, sensors, c, new Runnable() { @Override public void run() { finishPano(); } });
     }
+
+    @Override public void onPano(byte[] data, long time) { if (pano != null) pano.add(getApplicationContext(), data, time, saver); }
+
+    private void finishPano() {
+        if (pano == null) return;
+        hud.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        pano.stop();
+        cam.stopPano();
+    }
+
+    private void endPano() {
+        final PanoShoot p = pano;
+        if (p == null) return;
+        pano = null;
+        p.release();
+        hud.invalidate();
+        if (p.count() < 2) {
+            saver.execute(new Runnable() { @Override public void run() { p.drop(); } });
+            hud.showToast("Roda um bocado antes de acabares");
+            return;
+        }
+        joining = true;
+        hud.joinProgress = 0;
+        final Context app = getApplicationContext();
+        saver.execute(new Runnable() { @Override public void run() {
+            final StringBuilder log = new StringBuilder();
+            PanoShoot.Done d = null;
+            try {
+                d = p.join(app, new BitmapImg.Progress() { @Override public void at(final float v) {
+                    main.post(new Runnable() { @Override public void run() { if (joining) { hud.joinProgress = v; hud.invalidate(); } } });
+                } }, log);
+            } catch (Throwable e) { log.append("panorâmica: ").append(RawJob.explain(e)); }
+            final PanoShoot.Done done = d;
+            main.post(new Runnable() { @Override public void run() {
+                cam.log.append(log);
+                joining = false;
+                hud.joinProgress = -1;
+                boolean ok = done != null && done.uri != null;
+                if (ok) { last = done.uri; hud.thumb = done.thumb; }
+                hud.showToast(!ok ? "A panorâmica falhou" : done.whole ? "Panorâmica de " + done.degrees + "°, " + done.frames + " fotos" : "Não consegui juntar, gravei as " + done.frames + " fotos");
+                if (!ok || !done.whole) report("A panorâmica falhou");
+                hud.invalidate();
+            } });
+        } });
+    }
+
+    // ---- selfie com a câmara de trás ----
+
+    private android.media.ToneGenerator tone;
+
+    private void beep(int type) {
+        try {
+            if (tone == null) tone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90);
+            tone.startTone(type, 150);
+        } catch (RuntimeException e) { /* sem som */ }
+    }
+
+    @Override public void onFaces(int n) {
+        if (resumed && s.blindSelfie() && n > 0 && countdown == 0 && !hud.busy) beep(n == 1 ? android.media.ToneGenerator.TONE_PROP_BEEP : android.media.ToneGenerator.TONE_PROP_BEEP2);
+    }
+
+    private void explainBlind() {
+        SharedPreferences p = getPreferences(MODE_PRIVATE);
+        if (p.getBoolean("blindHelp", false)) { hud.showToast("Vira o telemóvel e carrega no volume"); return; }
+        p.edit().putBoolean("blindHelp", true).apply();
+        new AlertDialog.Builder(this).setTitle("Selfie ,5").setMessage("A câmara da frente não tem ,5, por isso esta selfie usa a ultra grande angular de trás.\n\nVira o telemóvel ao contrário. Apita quando vê a tua cara. Carrega numa tecla de volume: conta três apitos e dispara.")
+                .setPositiveButton("Está bem", null).show();
+    }
+
+    // ---- fotos anteriores ----
+
+    private Viewer viewer;
+    private boolean viewing;
+    private int insetTop, insetBottom;
+    private List<Gallery.Item> items = new ArrayList<Gallery.Item>();
+    private int albumRun;
+
+    /** A miniatura mostra sempre a última foto da app, mesmo depois de a fechar. */
+    private void latest() {
+        final Uri before = last;
+        final Context app = getApplicationContext();
+        loader.execute(new Runnable() { @Override public void run() {
+            List<Gallery.Item> one = Gallery.list(app, 1);
+            final Gallery.Item i = one.isEmpty() ? null : one.get(0);
+            Bitmap b = null;
+            if (i != null) try { b = Gallery.load(app, i, 256, 190).base; } catch (Throwable e) { /* fica sem miniatura */ }
+            final Bitmap t = b;
+            main.post(new Runnable() { @Override public void run() {
+                if (joining || hud.busy || last != before) return;   // já há uma mais nova
+                last = i == null ? null : i.uri;
+                hud.thumb = t;
+                hud.invalidate();
+            } });
+        } });
+    }
+
+    @Override public void onThumb() {
+        if (hud.busy || countdown > 0) return;
+        openAlbum();
+    }
+
+    private void openAlbum() {
+        final Context app = getApplicationContext();
+        final Uri keep = viewing && viewer.index < items.size() ? items.get(viewer.index).uri : last;
+        final int run = ++albumRun;
+        loader.execute(new Runnable() { @Override public void run() {
+            final List<Gallery.Item> found = Gallery.list(app, 0);
+            final List<Viewer.Entry> entries = new ArrayList<Viewer.Entry>();
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("d MMM yyyy, HH:mm", new java.util.Locale("pt", "PT"));
+            int at = 0;
+            for (Gallery.Item i : found) {
+                if (i.uri.equals(keep)) at = entries.size();
+                entries.add(new Viewer.Entry(f.format(new java.util.Date(i.date)), i.video));
+            }
+            final int index = at;
+            main.post(new Runnable() { @Override public void run() {
+                if (run != albumRun || !resumed || hud.busy) return;
+                if (found.isEmpty()) {
+                    if (viewing) closeAlbum();
+                    else if (joining) hud.showToast("A foto ainda está a ser junta");
+                    else openGalleryApp();
+                    return;
+                }
+                items = found;
+                if (!viewing) {
+                    viewing = true;
+                    cam.stop();
+                    turnViewer();
+                    viewer.setVisibility(View.VISIBLE);
+                }
+                viewer.show(entries, index);
+            } });
+        } });
+    }
+
+    private void closeAlbum() {
+        if (!viewing) return;
+        viewing = false;
+        albumRun++;
+        viewer.setVisibility(View.GONE);
+        viewer.show(new ArrayList<Viewer.Entry>(), 0);
+        items = new ArrayList<Gallery.Item>();
+        if (!resumed) return;
+        latest();
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) begin();
+    }
+
+    private void openGalleryApp() {
+        try { startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { hud.showToast("Ainda não há fotos da Lente"); }
+    }
+
+    /** Com o telemóvel deitado, as fotos aproveitam o ecrã ao comprido. */
+    private void turnViewer() {
+        int r = cam.deviceRotation, w = hud.getWidth(), h = hud.getHeight();
+        if (viewer == null || w == 0 || h == 0) return;
+        boolean wide = r % 180 != 0;
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) viewer.getLayoutParams();
+        p.width = wide ? h : w; p.height = wide ? w : h;
+        p.gravity = android.view.Gravity.CENTER;
+        viewer.setLayoutParams(p);
+        viewer.setRotation(wide ? -r : 0);
+        int edge = Math.round(8 * getResources().getDisplayMetrics().density);
+        if (wide) viewer.setInsets(edge, edge, Math.max(insetTop, insetBottom)); else viewer.setInsets(insetTop, insetBottom, 0);
+    }
+
+    private final Viewer.Host album = new Viewer.Host() {
+        @Override public void onLoad(final int i) {
+            final Gallery.Item it = items.get(i);
+            final Viewer.Entry e = viewer.all.get(i);
+            final Context app = getApplicationContext();
+            final int side = Math.max(hud.getWidth(), hud.getHeight());
+            loader.execute(new Runnable() { @Override public void run() {
+                Viewer.Page p = null;
+                try { p = Gallery.load(app, it, side, 700); } catch (Throwable x) { /* mostra que falhou */ }
+                final Viewer.Page page = p;
+                main.post(new Runnable() { @Override public void run() {
+                    if (!e.asked) return;   // já ficou para trás
+                    e.page = page;
+                    e.failed = page == null;
+                    viewer.invalidate();
+                } });
+            } });
+        }
+
+        @Override public void onDetail(final int i, final int l, final int t, final int r, final int b, final int sample) {
+            final Gallery.Item it = items.get(i);
+            final Viewer.Page page = viewer.all.get(i).page;
+            final Context app = getApplicationContext();
+            loader.execute(new Runnable() { @Override public void run() {
+                try {
+                    final Bitmap d = Gallery.region(app, it, page, new android.graphics.Rect(l, t, r, b), sample);
+                    main.post(new Runnable() { @Override public void run() { page.detail = d; page.area.set(l, t, r, b); viewer.invalidate(); } });
+                } catch (Throwable e) { /* fica a versão reduzida */ }
+            } });
+        }
+
+        @Override public void onShare(int i) {
+            Gallery.Item it = items.get(i);
+            Intent x = new Intent(Intent.ACTION_SEND).setType(it.type).putExtra(Intent.EXTRA_STREAM, it.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            x.setClipData(ClipData.newRawUri(it.name, it.uri));
+            open(Intent.createChooser(x, null));
+        }
+
+        @Override public void onRemove(final int i) {
+            final Gallery.Item it = items.get(i);
+            final Uri raw = Gallery.raw(MainActivity.this, it);
+            new AlertDialog.Builder(MainActivity.this).setTitle(it.video ? "Apagar este vídeo?" : "Apagar esta foto?")
+                    .setMessage((Gallery.hasTrash() ? "Vai para o lixo do telemóvel, de onde ainda se recupera durante 30 dias." : "Não dá para recuperar.") + (raw != null ? " O RAW desta foto vai junto." : ""))
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Apagar", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
+                        int at = items.indexOf(it);
+                        if (at < 0) return;
+                        if (!Gallery.remove(MainActivity.this, it.uri)) { android.widget.Toast.makeText(MainActivity.this, "Não consegui apagar. Tenta pela galeria.", android.widget.Toast.LENGTH_LONG).show(); return; }
+                        if (raw != null) Gallery.remove(MainActivity.this, raw);
+                        items.remove(at);
+                        viewer.removed(at);
+                        if (items.isEmpty()) closeAlbum();
+                    } }).show();
+        }
+
+        @Override public void onOpen(int i) {
+            Gallery.Item it = items.get(i);
+            open(new Intent(Intent.ACTION_VIEW).setDataAndType(it.uri, it.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        }
+
+        @Override public void onClose() { closeAlbum(); }
+    };
 
     @Override public void onDiagnostics() {
         ((ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE))
@@ -926,7 +1183,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onTick() { hud.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); }
 
     @Override public boolean onKeyDown(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP) {
+        if (!viewing && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
             if (e.getRepeatCount() == 0) onShutter();
             return true;
         }
@@ -939,14 +1196,14 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onLive() { hud.invalidate(); }
     @Override public void onFocusDone(boolean ok) { hud.reticle(ok ? 1 : 2); if (ok) onTick(); }
     @Override public void onCaptureEnd() { screenFlash(false); hud.busy = rawSaving; hud.invalidate(); }
-    @Override public void onError(String m) { screenFlash(false); hud.busy = false; hud.switching(false); hud.message = null; hud.showToast(m); }
+    @Override public void onError(String m) { endPano(); screenFlash(false); hud.busy = false; hud.switching(false); hud.message = null; hud.showToast(m); }
 
     @Override public void onJpeg(final byte[] data, final float crop, final String name) {
         saver.execute(new Runnable() { @Override public void run() {
             try {
                 final Uri u = Saver.jpeg(getApplicationContext(), data, crop, name);
                 final Bitmap t = Saver.thumb(data);
-                main.post(new Runnable() { @Override public void run() { last = u; lastType = "image/jpeg"; hud.thumb = t; hud.invalidate(); } });
+                main.post(new Runnable() { @Override public void run() { last = u; hud.thumb = t; hud.invalidate(); } });
             } catch (final Throwable e) { failed(e); }
         } });
     }

@@ -51,7 +51,10 @@ final class Settings {
     void setVideo(boolean on) {
         if (video == on) return;
         video = on;
+        String label = chip >= 0 && chip < chips.size() ? chips.get(chip).label : "";
         fill();
+        // As selfies têm chips diferentes em foto e em vídeo: mantém-se a mesma ampliação, e não a mesma posição.
+        if (front) { chip = -1; choose(); for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(label)) select(i); }
     }
 
     /** O modo de vídeo escolhido, ou o mais parecido que a câmara tenha. */
@@ -81,8 +84,8 @@ final class Settings {
         return m == null ? lens.timeMax : Math.max(lens.timeMin + 1, Math.min(lens.timeMax, 1000000000L / m[2]));
     }
 
-    static final int PHOTO = 0, CLEAN = 1, STACK = 2;
-    static final String[] MODES = {"Foto", "Limpa", "Pilha"};
+    static final int PHOTO = 0, CLEAN = 1, STACK = 2, PANO = 3;
+    static final String[] MODES = {"Foto", "Limpa", "Pilha", "Pano"};
     int mode = PHOTO;
     /** Limites marcados para a pilha, -1 = por marcar. */
     float stackA = -1, stackB = -1;
@@ -122,6 +125,7 @@ final class Settings {
         for (Lens l : all) if (l.front == front) lenses.add(l);
         chips.clear();
         if (video) { fillVideo(lenses); return; }
+        if (front) { fillFront(lenses); return; }
         Lens macro = Lens.bestMacro(lenses);
         if (macro != null) chips.add(new Chip("macro", macro, macro.isMain() ? Math.min(2, macro.zoomMax) : macro.ratio, true));
         boolean tele = false;
@@ -130,11 +134,30 @@ final class Settings {
             chips.add(new Chip(Optics.zoomLabel(l.ratio), l, l.ratio, false));
             if (l.isMain()) {
                 if (l.zoomMax >= 2) chips.add(new Chip("2", l, 2, false));
-                if (!tele && !front && l.zoomMax >= 4) chips.add(new Chip("4", l, 4, false));
+                if (!tele && l.zoomMax >= 4) chips.add(new Chip("4", l, 4, false));
             }
         }
         choose();
     }
+
+    /**
+     * As câmaras da frente não têm ,5: o mais aberto delas vem primeiro, com o valor verdadeiro. O ,5 das selfies usa a
+     * ultra grande angular de trás, sem se ver o ecrã.
+     */
+    private void fillFront(List<Lens> lenses) {
+        for (Lens l : all) if (!l.front && !l.isMain() && l.ratio < 0.75f) { chips.add(new Chip(Optics.zoomLabel(l.ratio), l, l.ratio, false)); break; }
+        for (Lens l : lenses) {
+            chips.add(new Chip(Optics.zoomLabel(l.zoomMin), l, l.zoomMin, false));
+            if (l.zoomMin < 0.95f && l.zoomMax >= 1) chips.add(new Chip("1", l, 1, false));
+            if (l.zoomMax >= 2) chips.add(new Chip("2", l, 2, false));
+        }
+        choose();
+    }
+
+    boolean frontLens() { return lens != null && lens.front; }
+
+    /** Selfie com a câmara de trás: a pessoa não vê o ecrã. */
+    boolean blindSelfie() { return front && lens != null && !lens.front; }
 
     /** Tudo na mesma câmara lógica, exceto a macro quando é outra lente: essa fica presa e sem zoom. */
     private void fillVideo(List<Lens> lenses) {
@@ -147,7 +170,9 @@ final class Settings {
         for (Lens l : lenses) if (l.ratio > 2.6f) tele = true;
         for (Lens l : lenses) {
             float z = Optics.clamp(l.ratio, v.zoomMin, v.zoomMax);
-            if (l.isMain() || Math.abs(z / l.ratio - 1) < 0.35f) chips.add(new Chip(Optics.zoomLabel(l.ratio), v, z, false));
+            if (front) z = v.zoomMin;
+            if (l.isMain() || Math.abs(z / l.ratio - 1) < 0.35f) chips.add(new Chip(Optics.zoomLabel(front ? z : l.ratio), v, z, false));
+            if (front && z < 0.95f && v.zoomMax >= 1) chips.add(new Chip("1", v, 1, false));
             if (l.isMain()) {
                 if (v.zoomMax >= 2) chips.add(new Chip("2", v, 2, false));
                 if (!tele && !front && v.zoomMax >= 4) chips.add(new Chip("4", v, 4, false));
@@ -160,7 +185,7 @@ final class Settings {
         if (chip < 0 || chip >= chips.size()) {
             for (int i = 0; i < chips.size(); i++) {
                 Chip c = chips.get(i);
-                if (!c.macro && c.lens.isMain() && c.label.equals("1")) { select(i); break; }
+                if (front ? c.lens.front : !c.macro && c.lens.isMain() && c.label.equals("1")) { select(i); break; }
             }
         } else select(chip);
     }
@@ -236,7 +261,7 @@ final class Settings {
             iso = Math.max(lens.isoMin, Math.min(lens.isoMax, is));
             ev = Math.max(lens.evMin, Math.min(lens.evMax, e));
             wb = Math.max(0, Math.min(WB_NAMES.length - 1, w));
-            mode = Math.max(0, Math.min(2, m));
+            mode = Math.max(0, Math.min(MODES.length - 1, m));
             return true;
         } catch (RuntimeException e) { return false; }
     }

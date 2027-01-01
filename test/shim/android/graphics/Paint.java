@@ -1,6 +1,6 @@
 package android.graphics;
 import java.awt.*; import java.awt.font.*;
-public class Paint { public static final int ANTI_ALIAS_FLAG=1; public enum Style{FILL,STROKE} public enum Cap{ROUND} public enum Align{LEFT,CENTER,RIGHT}
+public class Paint { public static final int ANTI_ALIAS_FLAG=1, FILTER_BITMAP_FLAG=2; public enum Style{FILL,STROKE} public enum Cap{ROUND} public enum Align{LEFT,CENTER,RIGHT}
  public int color; public Style style=Style.FILL; public float w=1,size=12; public Typeface tf; public Align al=Align.LEFT;
  public static final FontRenderContext FRC=new FontRenderContext(null,true,true);
  public Paint(int f){} public void setColor(int c){color=c;} public int getColor(){return color;} public void setStyle(Style s){style=s;}

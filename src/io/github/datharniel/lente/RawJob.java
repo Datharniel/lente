@@ -38,7 +38,8 @@ final class RawJob {
         // A foto normal serve de régua: confirma o enquadramento e dá o brilho.
         int turn = pixelTurn(b.jpeg, b.orientation);
         float[] thumb = new float[RawFusion.TW * RawFusion.TH];
-        float target = small(b.jpeg, turn, b.crop, thumb);
+        Develop.Look look = new Develop.Look();
+        float target = small(b.jpeg, turn, b.crop, thumb, look);
         Fusion.Gray g = RawFusion.gray(frames.get(0), m);
         float best = RawFusion.match(g, m, m.zoom, thumb), asked = m.zoom;
         if (asked > 1.05f) { float full = RawFusion.match(g, m, 1, thumb); if (full > best + 0.05f) { best = full; m.zoom = 1; } }
@@ -51,7 +52,6 @@ final class RawJob {
         int exif = b.orientation == 90 ? 6 : b.orientation == 180 ? 3 : b.orientation == 270 ? 8 : 1;
         if (dng) Saver.linearDng(c, l, m, exif, b.name);
         long t1 = System.nanoTime();
-        Develop.Look look = new Develop.Look();
         look.target = target;
         BitmapImg out = new BitmapImg(Bitmap.createBitmap(l.w, l.h, Bitmap.Config.ARGB_8888));
         Develop.run(l, m, look, out, new RawFusion.Progress() { @Override public void at(float v) { p.at(v); } });
@@ -72,8 +72,8 @@ final class RawJob {
         } catch (Throwable t) { return 0; }
     }
 
-    /** Miniatura em cinzento, na orientação do sensor; devolve o brilho médio. */
-    private static float small(byte[] jpeg, int turn, float crop, float[] out) throws IOException {
+    /** Miniatura em cinzento, na orientação do sensor, e os tons da foto; devolve o brilho médio. */
+    private static float small(byte[] jpeg, int turn, float crop, float[] out, Develop.Look look) throws IOException {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inSampleSize = 8;
         Bitmap b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
@@ -82,6 +82,15 @@ final class RawJob {
         int w = b.getWidth(), h = b.getHeight();
         int[] px = new int[w * h];
         b.getPixels(px, 0, w, 0, 0, w, h);
+        int x0 = (int) ((w - w / crop) / 2), y0 = (int) ((h - h / crop) / 2), n = 0;
+        float[] tones = new float[w * h / 9 + w + h];
+        for (int y = y0; y < h - y0; y += 3) for (int x = x0; x < w - x0; x += 3) {
+            int c = px[y * w + x];
+            tones[n++] = 0.2126f * ((c >> 16) & 255) + 0.7152f * ((c >> 8) & 255) + 0.0722f * (c & 255);
+        }
+        tones = java.util.Arrays.copyOf(tones, n);
+        java.util.Arrays.sort(tones);
+        look.reference = tones;
         return RawFusion.shrink(px, w, h, crop, out);
     }
 

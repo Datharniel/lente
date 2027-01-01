@@ -60,22 +60,42 @@ final class Optics {
     static boolean dim(long timeNs, int iso) { return iso * (timeNs / 1e9) > 2; }
 
     /**
-     * Exposição de uma sequência RAW: {tempo, ISO, número de fotos}. À mão, o mesmo tempo com menos ISO; parado, ISO
-     * baixo e tempo longo, até 4 s por foto e cerca de 24 s no total. headroom = folga para as luzes fortes.
+     * Exposição de uma sequência RAW: {tempo, ISO, número de fotos}. À mão, quase o mesmo tempo e outro ISO; parado, ISO
+     * baixo e tempo longo, até 4 s por foto e cerca de 24 s no total. gain = quanta luz face à do automático.
      */
-    static long[] plan(long timeNs, int iso, int isoMin, int isoMax, long timeMin, long timeMax, int headroom, boolean steady) {
+    static long[] plan(long timeNs, int iso, int isoMin, int isoMax, long timeMin, long timeMax, double gain, boolean steady) {
         double light = iso * (timeNs / 1e9);
         if (steady) {
             boolean dark = iso >= isoMax * 0.7;   // o automático já não chegava: dá-se mais luz do que ele pedia
-            double want = dark ? light * 3 : light / headroom, limit = Math.min(4, timeMax / 1e9);
+            double want = light * (dark ? Math.max(3, gain) : gain), limit = Math.min(4, timeMax / 1e9);
             double t = Math.max(timeMin / 1e9, Math.min(limit, want / isoMin));
             long i = Math.max(isoMin, Math.min(isoMax, Math.round(want / t)));
             return new long[]{(long) (t * 1e9), i, Math.max(6, Math.min(12, Math.round(24 / t)))};
         }
-        double want = (double) iso / headroom;
-        long i = (long) Math.max(isoMin, want), t = timeNs;
-        if (want < i) t = Math.max(timeMin, (long) (t * want / i));
-        return new long[]{t, i, t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4};
+        // Mais tempo apanha mesmo mais luz, mais ISO só a amplifica: até 1/125 s estica-se o tempo primeiro.
+        double want = light * gain, now = timeNs / 1e9, longest = Math.max(now, Math.min(0.008, now * (iso <= isoMin * 1.2 ? 4 : 2)));
+        long i = Math.max(isoMin, Math.min(isoMax, Math.round(want / longest)));
+        long t = Math.max(timeMin, (long) (Math.min(longest, want / i) * 1e9));
+        return new long[]{t, i, shots(t)};
+    }
+
+    /** Panorâmica: tempo curto para a rotação não borrar, subindo o ISO até metade do que a câmara dá. {tempo, ISO} */
+    static long[] sweep(long timeNs, int iso, int isoMax) {
+        double light = iso * (double) timeNs;
+        long i = Math.max(iso, Math.min(isoMax / 2, Math.round(light / Math.min(timeNs, 5000000L))));
+        return new long[]{(long) (light / i), i};
+    }
+
+    static int shots(long t) { return t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4; }
+
+    /**
+     * Quanta luz dar às fotos RAW, a partir de uma RAW de medição: level = zona mais clara (0..1 do que o sensor aguenta),
+     * clipped = fração de pontos rebentados. Encher o sensor sem rebentar é o que dá menos grão nas sombras.
+     */
+    static double gain(float level, float clipped, boolean steady) {
+        if (clipped > 0.01f) return 0.25;
+        if (clipped > 0.0005f || level > 0.95f) return 0.4;
+        return Math.min(steady ? 8 : 4, 0.8 / Math.max(0.01f, level));
     }
 
     /** Como viewToSensor, para um visor que pode estar espelhado (câmara da frente). */
