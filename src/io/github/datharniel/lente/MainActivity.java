@@ -582,8 +582,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     private static final String[] HINTS = {"Foto normal. Prende o botão para rajada", "Junta várias RAW. Num tripé, faz exposições longas",
-            "Foca o ponto mais próximo e marca o início", "Carrega, roda devagar e carrega para acabar", "Água de seda e rasto de luzes, à mão: carrega, segura firme e carrega para acabar",
-            "Telemóvel num tripé, apontado ao céu: dois minutos a seguir as estrelas", "Desfoca o fundo atrás de pessoas. Um ou dois metros, e em 2× melhor"};
+            "Foca o ponto mais próximo e marca o início", "Carrega, roda devagar e carrega para acabar", "Carrega, segura firme e carrega para acabar",
+            "Num tripé, apontado ao céu: demora dois minutos", "Desfoca o fundo atrás de pessoas"};
 
     @Override public void onMode(int m) {
         if (hud.busy || cam.isRecording()) return;
@@ -734,7 +734,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         if (cam.isRecording()) { toggleVideo(); return; }
         // No tripé, dois segundos para o toque no ecrã deixar de abanar o telemóvel.
         int wait = s.timer > 0 ? s.timer : s.video ? 0 : s.mode == Settings.STARS && s.modeProblem(s.mode) == null && jobs < MAX_JOBS ? 3 : tripodNow() && cam.canMergeRaw(12) ? 2 : 0;
-        if (wait == 3 && s.timer == 0) hud.showToast(still() ? "Não lhe toques até acabar" : "Pousa-o bem: as estrelas precisam de um tripé ou de um apoio");
+        if (wait == 3 && s.timer == 0) hud.showToast(still() ? "Não lhe toques até acabar" : "As estrelas precisam de um tripé ou de um apoio firme");
         if (wait > 0) { countdown = wait; main.post(count); } else shoot();
     }
 

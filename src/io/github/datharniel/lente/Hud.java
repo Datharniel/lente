@@ -145,7 +145,7 @@ final class Hud extends View {
         invalidate();
     }
 
-    void showToast(String text) { toast = text; toastUntil = now() + Math.max(1600, 45 * text.length()); invalidate(); }
+    void showToast(String text) { toast = text; toastUntil = now() + Math.max(1600, 55 * text.length()); invalidate(); }
     void switching(boolean on) { blackout = on ? 1 : Math.min(blackout, 0.99f); invalidate(); }
     void shot() { flash = 1; invalidate(); }
 
@@ -216,7 +216,8 @@ final class Hud extends View {
         if (message != null) {
             pill(c, message, view.centerX(), view.centerY(), 15);
         } else if (t < toastUntil && toast != null) {
-            pill(c, toast, view.centerX(), sheet == NONE ? view.top + (recording || running && status != null ? 78 : 34) * d : view.bottom - 90 * d, 14);
+            // Com um painel aberto o aviso vai para baixo, e cresce para cima para não tapar as lentes.
+            pill(c, toast, view.centerX(), sheet == NONE ? view.top + (recording || running && status != null ? 78 : 34) * d : view.bottom - (90 + 19 * (lines(toast, 14).size() - 1)) * d, 14);
             again = true;
         }
         if (screenFlash) { fill(0xFFFFF6EC); c.drawRect(0, 0, w, h, p); }
@@ -240,14 +241,40 @@ final class Hud extends View {
         if (rotate) c.restore();
     }
 
+    /** Aviso com fundo. y = meio da primeira linha; o que não couber na largura do ecrã continua por baixo. */
     private void pill(Canvas c, String t, float x, float y, float sp) {
-        p.setTypeface(medium); p.setTextSize(sp * d);
-        float hw = p.measureText(t) / 2 + 16 * d;
+        java.util.List<String> all = lines(t, sp);
+        float hw = 0, step = (sp + 5) * d;
+        for (String l : all) hw = Math.max(hw, p.measureText(l) / 2 + 16 * d);
         fill(0xCC101411);
-        r.set(x - hw, y - 18 * d, x + hw, y + 18 * d);
+        r.set(x - hw, y - 18 * d, x + hw, y + 18 * d + (all.size() - 1) * step);
         c.drawRoundRect(r, 18 * d, 18 * d, p);
         p.setTextAlign(Paint.Align.CENTER);
-        text(c, t, x, y, sp, WHITE, medium, false);
+        for (int i = 0; i < all.size(); i++) text(c, all.get(i), x, y + i * step, sp, WHITE, medium, false);
+    }
+
+    /** O texto partido pelas palavras para caber no ecrã, com linhas de tamanho parecido. */
+    java.util.List<String> lines(String t, float sp) {
+        p.setTypeface(medium); p.setTextSize(sp * d);
+        float most = getWidth() - 56 * d;
+        java.util.List<String> best = wrap(t, most);
+        for (float w = most * 0.95f; best.size() > 1 && w > most * 0.4f; w *= 0.95f) {
+            java.util.List<String> k = wrap(t, w);
+            if (k.size() > best.size()) break;
+            best = k;
+        }
+        return best;
+    }
+
+    private java.util.List<String> wrap(String t, float w) {
+        java.util.List<String> o = new java.util.ArrayList<String>();
+        String line = "";
+        for (String word : t.split(" ")) {
+            String more = line.isEmpty() ? word : line + " " + word;
+            if (!line.isEmpty() && p.measureText(more) > w) { o.add(line); line = word; } else line = more;
+        }
+        o.add(line);
+        return o;
     }
 
     /** A parte do visor que fica na fotografia. */
