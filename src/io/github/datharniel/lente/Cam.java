@@ -83,6 +83,7 @@ final class Cam {
     private boolean jpegDone, resultDone;
     private Image rawImage;
     private boolean shotRaw;
+    private int shotCount;
     /** Para onde vão as fotos RAW enquanto dura uma sequência; lido na thread da câmara. */
     private volatile RawBurst rawSink;
     private CaptureResult rawResult;
@@ -721,7 +722,18 @@ final class Cam {
             shotName = Saver.name();
             shotCrop = s.appCrop();
             capturing = true; single = true; jpegDone = false; resultDone = false; rawResult = null;
-            final int gen = generation;
+            final int gen = generation, me = ++shotCount;
+            // Se uma imagem se perder pelo caminho, não se fica à espera dela para sempre.
+            main.postDelayed(new Runnable() { @Override public void run() {
+                if (gen != generation || me != shotCount || !capturing || seq != null) return;
+                note("foto: jpeg=" + jpegDone + " resultado=" + resultDone + " raw=" + (rawImage != null) + ", desisti de esperar");
+                boolean lost = !jpegDone;
+                capturing = false; single = false;
+                if (rawImage != null) { rawImage.close(); rawImage = null; }
+                endMetering();
+                out.onCaptureEnd();
+                out.onError(lost ? "A foto falhou, tenta outra vez" : "O RAW não chegou, fica o JPEG");
+            } }, 6000 + 3 * (s.expAuto ? s.liveTimeNs : s.timeNs) / 1000000L);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest q, TotalCaptureResult r) {
                     if (gen != generation) return;
@@ -774,6 +786,8 @@ final class Cam {
         float focus = -1, crop;
         String name;
         boolean waiting, stopping;
+        /** A foto normal de uma sequência RAW perdeu-se, e pediu-se outra no fim. */
+        boolean again;
         int seen;
         long since;
         final List<byte[]> frames = new ArrayList<byte[]>();
@@ -1179,7 +1193,7 @@ final class Cam {
         b.set(CaptureRequest.JPEG_ORIENTATION, orientation(seqRotation));
         b.set(CaptureRequest.JPEG_QUALITY, (byte) 97);
         place(b);
-        if (seq.exposure != null) expose(b, seq.exposure);
+        if (seq.type == TRAIL && seq.exposure != null) expose(b, seq.exposure);
         return b.build();
     }
 
@@ -1231,7 +1245,7 @@ final class Cam {
                 if (seq != q) return;
                 note("sequência, foto falhou: " + f.getReason());
                 q.failed++;
-                if (q.type == TRAIL) landed(q); else advance();
+                if (q.again) endSequence(); else if (q.type == TRAIL) landed(q); else advance();
             }
         };
     }
@@ -1254,6 +1268,7 @@ final class Cam {
         // No Arrasto as fotos vão para ficheiros; aqui só fica a primeira, para os dados da câmara.
         if (q.type != BURST && (q.type != TRAIL || i == 0)) q.frames.add(data);
         out.onFrame(q.type, i, q.total, data, q.crop, q.name);
+        if (q.again) { endSequence(); return; }
         if (q.type == TRAIL) landed(q); else if (q.type != RAW_STARS) advance();
     }
 
@@ -1266,8 +1281,16 @@ final class Cam {
     }
 
     private void endSequence() {
-        Seq q = seq;
+        final Seq q = seq;
         if (q == null) return;
+        // Sem a foto normal não há régua para o RAW: uma que se perdeu não pode deitar fora as outras todas.
+        if (q.raws() && q.frames.isEmpty() && q.raw.count() >= 2 && !q.again && session != null) try {
+            q.again = true;
+            session.capture(still(), sequenceCallback(q), main);
+            main.postDelayed(new Runnable() { @Override public void run() { if (seq == q) endSequence(); } }, 3500);
+            note("raw: a pedir outra vez a foto normal");
+            return;
+        } catch (Exception e) { note("raw: " + e); }
         seq = null;
         capturing = false;
         rawSink = null;

@@ -724,7 +724,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     @Override public void onShutter() {
         if (pano != null) { finishPano(); return; }
-        if (countdown > 0) { stopCountdown(); return; }
+        if (counting()) { stopCountdown(); return; }
         if (hud.busy) {
             if (hud.shotProgress < 0) return;
             if (cam.finish()) { if (!hud.running || longKind == Cam.RAW_STARS) hud.showToast("Acabo com as que já tenho"); }
@@ -748,6 +748,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             main.postDelayed(this, 1000);
         }
     };
+
+    private boolean counting() { return countdown > 0 || hud.countdown > 0; }
 
     private void stopCountdown() { main.removeCallbacks(count); countdown = 0; hud.countdown = 0; hud.invalidate(); }
 
@@ -1320,7 +1322,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     @Override public void onThumb() {
-        if (hud.busy || countdown > 0) return;
+        if (hud.busy || counting()) return;
         openAlbum();
     }
 

@@ -47,6 +47,7 @@ final class Portrait {
         final float[][] fit = refine(s, mask, lw, lh, Math.max(4, Math.max(lw, lh) / 110));
         final float[] alpha = new float[n];
         for (int i = 0; i < n; i++) alpha[i] = edge(fit[0][i] * s[0][i] + fit[1][i] * s[1][i] + fit[2][i] * s[2][i] + fit[3][i], mask[i]);
+        islands(alpha, lw, lh);
         progress.at(0.5f);
         // 4. fundo desfocado, sem levar consigo a cor da pessoa
         float size = Math.max(lw, lh) * 0.021f * strength;
@@ -100,6 +101,34 @@ final class Portrait {
             out.set(b, y0, y1 - y0);
             synchronized (done) { done[0] += y1 - y0; progress.at(0.78f + 0.22f * done[0] / h); }
         } });
+        return true;
+    }
+
+    /** Apaga os pontinhos soltos do fundo que ficaram nítidos à volta das pessoas. */
+    static void islands(float[] alpha, int w, int h) {
+        int n = w * h, biggest = 0, groups = 0;
+        int[] group = new int[n], queue = new int[n], size = new int[n / 2 + 2];
+        for (int s = 0; s < n; s++) {
+            if (group[s] != 0 || alpha[s] < 0.12f) continue;
+            int id = ++groups, head = 0, tail = 0;
+            group[s] = id;
+            queue[tail++] = s;
+            while (head < tail) {
+                int i = queue[head++], x = i % w;
+                if (x > 0 && group[i - 1] == 0 && alpha[i - 1] >= 0.12f) { group[i - 1] = id; queue[tail++] = i - 1; }
+                if (x < w - 1 && group[i + 1] == 0 && alpha[i + 1] >= 0.12f) { group[i + 1] = id; queue[tail++] = i + 1; }
+                if (i >= w && group[i - w] == 0 && alpha[i - w] >= 0.12f) { group[i - w] = id; queue[tail++] = i - w; }
+                if (i < n - w && group[i + w] == 0 && alpha[i + w] >= 0.12f) { group[i + w] = id; queue[tail++] = i + w; }
+            }
+            size[id] = tail;
+            biggest = Math.max(biggest, tail);
+        }
+        for (int i = 0; i < n; i++) if (group[i] != 0 ? size[group[i]] < biggest * 0.01f : alpha[i] > 0 && alpha[i] < 0.12f && lonely(group, size, biggest, i, w, n)) alpha[i] = 0;
+    }
+
+    /** Um resto de contorno que já não toca em ninguém. */
+    private static boolean lonely(int[] group, int[] size, int biggest, int i, int w, int n) {
+        for (int j = -3; j <= 3; j++) for (int k = -3; k <= 3; k++) { int q = i + j * w + k; if (q >= 0 && q < n && group[q] != 0 && size[group[q]] >= biggest * 0.01f) return false; }
         return true;
     }
 

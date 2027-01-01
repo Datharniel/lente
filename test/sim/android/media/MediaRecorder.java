@@ -1,0 +1,10 @@
+package android.media;
+/** Regista o que lhe pedem, para os testes confirmarem. */
+public class MediaRecorder {
+    public static class AudioSource { public static final int CAMCORDER = 5; } public static class VideoSource { public static final int SURFACE = 2; } public static class OutputFormat { public static final int MPEG_4 = 2; } public static class VideoEncoder { public static final int H264 = 2; } public static class AudioEncoder { public static final int AAC = 3; }
+    public interface OnErrorListener { void onError(MediaRecorder m, int a, int b); }
+    public static MediaRecorder last; public int w, h, fps, codec, profile; public double capture; public boolean audio, started, stopped; public static boolean noTen;
+    public void setAudioSource(int a) { audio = true; } public void setVideoSource(int a) {} public void setOutputFormat(int a) {} public void setVideoEncodingBitRate(int a) {} public void setVideoFrameRate(int a) { fps = a; } public void setVideoSize(int a, int b) { w = a; h = b; } public void setVideoEncoder(int a) { codec = a; } public void setCaptureRate(double a) { capture = a; } public void setVideoEncodingProfileLevel(int a, int b) { if (noTen) throw new IllegalArgumentException("sem Main 10"); profile = a; }
+    public void setAudioEncoder(int a) {} public void setAudioEncodingBitRate(int a) {} public void setAudioSamplingRate(int a) {} public void setAudioChannels(int a) {} public void setInputSurface(android.view.Surface s) { if (s.gone) throw new IllegalStateException("superfície largada"); } public void setOrientationHint(int a) {} public void setOutputFile(String s) {} public void setOutputFile(java.io.FileDescriptor f) {} public void setOnErrorListener(OnErrorListener l) {}
+    public void prepare() { if (audio && capture > 0) throw new IllegalStateException("som com velocidade mudada"); } public void start() { started = true; last = this; } public void stop() { stopped = true; } public void release() {} public void pause() {} public void resume() {} public int getMaxAmplitude() { return 9000; }
+}

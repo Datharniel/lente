@@ -1,0 +1,2 @@
+package android.hardware.camera2;
+public class DngCreator { public static android.location.Location at; public DngCreator(CameraCharacteristics c, CaptureResult r) { if (c == null || r == null) throw new IllegalArgumentException(); } public DngCreator setOrientation(int o) { return this; } public DngCreator setLocation(android.location.Location l) { at = l; return this; } public void writeImage(java.io.OutputStream o, android.media.Image i) throws java.io.IOException { i.getPlanes(); o.write(new byte[]{'D', 'N', 'G'}); } public void close() {} }

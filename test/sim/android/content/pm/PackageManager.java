@@ -1,0 +1,2 @@
+package android.content.pm;
+public class PackageManager { public static final int PERMISSION_GRANTED = 0; public PackageInfo getPackageInfo(String n, int f) { PackageInfo p = new PackageInfo(); p.versionName = "1.7.0"; return p; } public PackageInfo getPackageArchiveInfo(String n, int f) { return null; } public boolean canRequestPackageInstalls() { return false; } public PackageInstaller getPackageInstaller() { return null; } }

@@ -1,0 +1,2 @@
+package android.hardware;
+public class SensorManager { public static final int SENSOR_DELAY_GAME = 1, SENSOR_DELAY_UI = 2; public Sensor getDefaultSensor(int t) { return t == Sensor.TYPE_GYROSCOPE ? new Sensor() : null; } public java.util.Set<SensorEventListener> on = new java.util.HashSet<SensorEventListener>(); public boolean registerListener(SensorEventListener l, Sensor s, int d) { on.add(l); return true; } public void unregisterListener(SensorEventListener l) { on.remove(l); } public static void getRotationMatrixFromVector(float[] a, float[] b) {} }

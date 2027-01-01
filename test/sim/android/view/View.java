@@ -1,0 +1,11 @@
+package android.view;
+import android.content.Context; import android.graphics.Canvas;
+public class View {
+    public static final int VISIBLE = 0, GONE = 8, SYSTEM_UI_FLAG_LAYOUT_STABLE = 256, SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN = 1024, SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION = 512; public interface OnApplyWindowInsetsListener { WindowInsets onApplyWindowInsets(View v, WindowInsets i); } public interface OnLayoutChangeListener { void onLayoutChange(View v, int l, int t, int r, int b, int a, int c, int d, int e); }
+    int w, h, vis; private ViewGroup.LayoutParams lp; private final android.os.Handler on = new android.os.Handler(android.os.Looper.getMainLooper());
+    public View(Context c) {} public View(Context c, android.util.AttributeSet a) {} public View(Context c, android.util.AttributeSet a, int b) {} public View(Context c, android.util.AttributeSet a, int b, int d) {}
+    public int getWidth() { return w; } public int getHeight() { return h; } public void size(int a, int b) { w = a; h = b; onSizeChanged(a, b, 0, 0); } protected void onSizeChanged(int a, int b, int c, int d) {}
+    protected void onDraw(Canvas c) {} public void draw(Canvas c) { onDraw(c); } public void invalidate() {} public void postInvalidateOnAnimation() {} public boolean onTouchEvent(MotionEvent e) { return false; }
+    public boolean postDelayed(Runnable r, long t) { return on.postDelayed(r, t); } public boolean removeCallbacks(Runnable r) { on.removeCallbacks(r); return true; } public void setVisibility(int v) { vis = v; } public int getVisibility() { return vis; } public ViewGroup.LayoutParams getLayoutParams() { if (lp == null) lp = new android.widget.FrameLayout.LayoutParams(1, 1); return lp; } public void setLayoutParams(ViewGroup.LayoutParams p) { lp = p; }
+    public void setScaleX(float x) {} public void setScaleY(float x) {} public void setRotation(float r) {} public boolean performHapticFeedback(int k) { return true; } public void setSystemUiVisibility(int v) {} public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) {} public void addOnLayoutChangeListener(OnLayoutChangeListener l) {} public void setPadding(int a, int b, int c, int d) {} public boolean requestFocus() { return true; }
+}

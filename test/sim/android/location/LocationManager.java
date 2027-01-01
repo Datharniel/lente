@@ -1,0 +1,2 @@
+package android.location;
+public class LocationManager { public static Location here; public LocationListener on; public java.util.List<String> getProviders(boolean e) { return java.util.Arrays.asList("passive", "gps"); } public Location getLastKnownLocation(String p) { return here; } public void requestLocationUpdates(String p, long t, float d, LocationListener l) { on = l; } public void removeUpdates(LocationListener l) { on = null; } }

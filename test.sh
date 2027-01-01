@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; rm -rf build/test; mkdir -p build/test
 S=src/io/github/datharniel/lente
 # O Android recusa ficheiros temporários com prefixo de menos de três letras.
 if grep -rnE 'createTempFile\("[^"]{0,2}"' src; then echo 'prefixo curto demais'; exit 1; fi
-javac -nowarn -encoding UTF-8 -d build/test $(find test -name '*.java') $S/{Hud,Viewer,Settings,Optics,Lens,Peaking,Analysis,Fusion,Panorama,Sweep,Native,RawFusion,Develop,Dng,GainMap,Trail,Stars,Net,Portrait,Edit,Editor}.java
+javac -nowarn -encoding UTF-8 -d build/test $(find test/io test/shim -name '*.java') $S/{Hud,Viewer,Settings,Optics,Lens,Peaking,Analysis,Fusion,Panorama,Sweep,Native,RawFusion,Develop,Dng,GainMap,Trail,Stars,Net,Portrait,Edit,Editor}.java
 java -Djava.awt.headless=true -Dstdout.encoding=UTF-8 -cp build/test io.github.datharniel.lente.UiTest
 java -Djava.awt.headless=true -Dstdout.encoding=UTF-8 -cp build/test io.github.datharniel.lente.EditorTest
 java -Djava.awt.headless=true -Dstdout.encoding=UTF-8 -cp build/test io.github.datharniel.lente.EditTest
@@ -21,3 +21,6 @@ for t in ShootTest HdrTest TrailTest StarsTest NetTest PortraitTest; do
 done
 # Chamadas à toa ao código em C, com um compilador que apanha qualquer leitura ou escrita fora do sítio.
 native/fuzz.sh 20000
+# A app inteira, do botão ao ficheiro, num telemóvel de faz de conta: todos os modos, falhas da câmara e interrupções.
+test/sim/build.sh
+java -Djava.awt.headless=true -Dstdout.encoding=UTF-8 -Xmx3g -Djava.library.path=build/native -cp build/sim/classes:build/sim/mock.jar io.github.datharniel.lente.SimTest

@@ -1,0 +1,2 @@
+package android.net;
+public class Uri { final String s; Uri(String s) { this.s = s; } public static Uri parse(String s) { return new Uri(s); } public static Uri fromParts(String a, String b, String c) { return new Uri(a + ":" + b); } public static Uri withAppendedId(Uri u, long id) { return new Uri(u.s + "/" + id); } public String toString() { return s; } public boolean equals(Object o) { return o instanceof Uri && ((Uri) o).s.equals(s); } public int hashCode() { return s.hashCode(); } }

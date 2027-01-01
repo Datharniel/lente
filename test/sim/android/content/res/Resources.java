@@ -1,0 +1,2 @@
+package android.content.res;
+public class Resources { public android.util.DisplayMetrics m = new android.util.DisplayMetrics(); { m.density = 2.625f; } public android.util.DisplayMetrics getDisplayMetrics() { return m; } public int getIdentifier(String n, String t, String p) { return n.equals("person") ? 1 : 0; } public java.io.InputStream openRawResource(int i) { try { return new java.io.FileInputStream("res/raw/person.bin"); } catch (java.io.IOException e) { throw new RuntimeException(e); } } public int getColor(int i, Object t) { return 0; } }
