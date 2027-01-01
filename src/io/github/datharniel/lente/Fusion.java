@@ -137,9 +137,10 @@ final class Fusion {
             double s = 0, m = 0;
             for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
                 double fx = up(x, 4), fy = up(y, 4);
-                int px = (int) Math.round(down(t[0] * fx + t[1] * fy + t[2], 4)), py = (int) Math.round(down(t[3] * fx + t[4] * fy + t[5], 4));
-                if (px < 0 || py < 0 || px >= b.w || py >= b.h) continue;
-                float d = a.p[y * a.w + x] - b.p[py * b.w + px];
+                double qx = down(t[0] * fx + t[1] * fy + t[2], 4), qy = down(t[3] * fx + t[4] * fy + t[5], 4);
+                int px = (int) Math.floor(qx), py = (int) Math.floor(qy), q = py * b.w + px;
+                if (px < 0 || py < 0 || px >= b.w - 1 || py >= b.h - 1) continue;
+                float u = (float) (qx - px), v = (float) (qy - py), d = a.p[y * a.w + x] - ((b.p[q] * (1 - u) + b.p[q + 1] * u) * (1 - v) + (b.p[q + b.w] * (1 - u) + b.p[q + b.w + 1] * u) * v);
                 s += d * d; m += d; n++;
             }
             if (n > 20) all[k++] = s / n - (m / n) * (m / n);

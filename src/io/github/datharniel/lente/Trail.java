@@ -51,16 +51,18 @@ final class Trail {
                 // Uma foto mal alinhada punha sombras à volta do que está parado: antes menos fotos do que essa.
                 double off = i == refI ? 0 : Fusion.agree(pyr[refI][0], pyr[i][0], t);
                 if (i != refI) close = Math.min(close, off);
-                boolean good = off <= close * 1.5 + 2;
+                final boolean good = off <= close * 2.5 + 3;
                 if (good) before = t;
-                if (good && Math.abs(t[0] - 1) < 0.08 && Math.abs(t[4] - 1) < 0.08) Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+                // Para o rasto das luzes um desvio de uns píxeis não se nota, e uma falha sim.
+                if ((good || lights) && Math.abs(t[0] - 1) < 0.08 && Math.abs(t[4] - 1) < 0.08) Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
                     int[] p = Fusion.warp(cur, t, w, y0, y1);
                     for (int k = 0, o = y0 * w; k < p.length; k++, o++) {
                         int c = p[k];
                         if (c == 0) continue;
+                        if (top != null && (top[o] == 0 || light(c) > light(top[o]))) top[o] = c;
+                        if (!good) continue;
                         r[o] += LINEAR[(c >> 16) & 255] >> 2; g[o] += LINEAR[(c >> 8) & 255] >> 2; b[o] += LINEAR[c & 255] >> 2;
                         count[o]++;
-                        if (top != null && (top[o] == 0 || light(c) > light(top[o]))) top[o] = c;
                     }
                 } });
             }
