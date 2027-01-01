@@ -19,7 +19,21 @@ final class Develop {
         float match = 0.6f;
         /** Só para medir: sem tons nem nitidez, com este ganho. */
         float plain = 0;
+        /** Um ponto isolado pode ser uma estrela: não se apaga. */
+        boolean stars;
+        /** Tons já decididos noutra foto da mesma série, para saírem todas iguais; se vier vazio, fica com os desta. */
+        Fixed fixed;
+        /** Para Ultra HDR: preenche-se com o que as luzes desta foto tinham a mais. */
+        Glow glow;
     }
+
+    static final class Fixed { float exposure, black, stretch; float[] curve; boolean set; }
+
+    /** Mapa de ganho a um quarto do tamanho: 0..255 = 0..max stops a mais num ecrã HDR. */
+    static final class Glow { int w, h; byte[] map; float max; }
+
+    private static final int GLOW = 4;
+    private static final float GLOW_MAX = 2.3f;
 
     private static final float SCALE = 65535 / 2.9f;   // raiz de RANGE + folga cabe em 2,9
 
@@ -64,8 +78,7 @@ final class Develop {
         if (look.luma > 0) {
             char[] a = luma, b = new char[luma.length];
             int steps = 0;
-            despeckle(a, b, w, h, in.grain, (w + 1) / 2, sigmaL);
-            { char[] t = a; a = b; b = t; }
+            if (!look.stars) { despeckle(a, b, w, h, in.grain, (w + 1) / 2, sigmaL); char[] t = a; a = b; b = t; }
             // Nas sombras em que o sinal mal se distingue do grão, o filtro aperta: ali não há detalhe a perder.
             float[] weak = Fusion.blur2(half, hw, hh, 2);
             for (int i = 0; i < weak.length; i++) {
@@ -87,10 +100,16 @@ final class Develop {
         final Tone tone = look.plain > 0 ? null : new Tone(lf, uf, vf, w, h, hw, hh, m, bias, in.frames, look);
         progress.at(0.93f);
         final float[] c = m.ccm;
+        final Glow glow = tone == null ? null : look.glow;
+        if (glow != null) { glow.w = w / GLOW; glow.h = h / GLOW; glow.map = new byte[glow.w * glow.h]; }
         final float[] all = tone == null ? null : new float[]{c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], br, bg, bb, look.sharpen, sigmaL, SCALE, tone.exposure, tone.shadows, tone.saturation, tone.clarity, tone.floor, tone.black, tone.stretch, 0};
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
             int[] o = new int[w * (y1 - y0)];
-            if (Native.ON && tone != null && Native.finish(new int[]{w, h, hw, hh, y0, y1, tone.w, tone.h}, all, lf, uf, vf, tone.a, tone.b, SRGB, tone.curve, o)) { out.set(o, y0, y1 - y0); return; }
+            if (Native.ON && tone != null && Native.finish(new int[]{w, h, hw, hh, y0, y1, tone.w, tone.h}, all, lf, uf, vf, tone.a, tone.b, SRGB, tone.curve, o)) {
+                if (glow != null) glow(glow, tone, lf, uf, vf, w, hw, br, bg, bb, c, o, y0, y1);
+                out.set(o, y0, y1 - y0);
+                return;
+            }
             for (int y = y0; y < y1; y++) {
                 float cy = (y - 0.5f) / 2;
                 int jy = Math.max(0, Math.min(hh - 2, (int) Math.floor(cy)));
@@ -120,9 +139,40 @@ final class Develop {
                     o[(y - y0) * w + x] = px;
                 }
             }
+            if (glow != null) glow(glow, tone, lf, uf, vf, w, hw, br, bg, bb, c, o, y0, y1);
             out.set(o, y0, y1 - y0);
         } });
+        if (glow != null) {
+            int top = 0;
+            for (byte b : glow.map) top = Math.max(top, b & 255);
+            // Uma cena sem luzes fortes fica igual em qualquer ecrã: não leva mapa.
+            glow.max = GLOW_MAX * top / 255;
+            if (glow.max < 0.35f) glow.map = null;
+            else for (int i = 0; i < glow.map.length; i++) glow.map[i] = (byte) ((glow.map[i] & 255) * 255 / top);
+        }
         progress.at(1);
+    }
+
+    private static final float[] LINEAR = new float[256];
+    static { for (int i = 0; i < 256; i++) { double v = i / 255.0; LINEAR[i] = (float) (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); } }
+
+    /** Quantos stops a fotografia comprimiu em cada zona clara: é isso que um ecrã HDR pode devolver. */
+    private static void glow(Glow g, Tone tone, char[] l, float[] u, float[] v, int w, int hw, float br, float bg, float bb, float[] c, int[] o, int y0, int y1) {
+        for (int y = y0 / GLOW; y < Math.min(g.h, y1 / GLOW); y++) for (int x = 0; x < g.w; x++) {
+            float s = 0, su = 0, sv = 0, shown = 0;
+            for (int j = 0; j < GLOW; j++) for (int i = 0, k = (y * GLOW + j) * w + x * GLOW, q = (y * GLOW + j - y0) * w + x * GLOW; i < GLOW; i++, k++, q++) {
+                s += l[k];
+                shown += 0.2126f * LINEAR[(o[q] >> 16) & 255] + 0.7152f * LINEAR[(o[q] >> 8) & 255] + 0.0722f * LINEAR[o[q] & 255];
+            }
+            for (int j = 0; j < GLOW / 2; j++) for (int i = 0; i < GLOW / 2; i++) { int k = (y * GLOW / 2 + j) * hw + x * GLOW / 2 + i; su += u[k]; sv += v[k]; }
+            s /= GLOW * GLOW * SCALE; su /= GLOW * GLOW / 4f; sv /= GLOW * GLOW / 4f; shown /= GLOW * GLOW;
+            float gr = Math.max(0, s - (su + sv) / 4), r = Math.max(0, s - (su + sv) / 4 + su), b = Math.max(0, s - (su + sv) / 4 + sv);
+            float scene = Tone.luminance(c, r * r - br, gr * gr - bg, b * b - bb);
+            float extra = Tone.log(Math.max(1e-4f, scene)) + tone.exposure - Tone.log(Math.max(1e-4f, shown));
+            // Só as luzes: os tons médios ficam iguais aos da fotografia normal.
+            float k = Math.max(0, Math.min(1, (shown - 0.3f) / 0.3f)), stops = 0.8f * Math.max(0, extra - 0.35f) * k * k * (3 - 2 * k);
+            g.map[y * g.w + x] = (byte) Math.round(255 * Math.min(1, stops / GLOW_MAX));
+        }
     }
 
     /** Grão médio que sobrou, face a uma só foto. */
@@ -299,6 +349,11 @@ final class Develop {
             for (int i = 0; i < ka.length; i++) { float s = Math.max(0, var[i] - mean[i] * mean[i]); ka[i] = s / (s + 0.35f); kb[i] = mean[i] * (1 - ka[i]); }
             a = Fusion.blur2(ka, w, h, rad); b = Fusion.blur2(kb, w, h, rad);
 
+            if (look.fixed != null && look.fixed.set) {
+                stat = statBase = null;
+                exposure = look.fixed.exposure; black = look.fixed.black; stretch = look.fixed.stretch; curve = look.fixed.curve;
+                return;
+            }
             float target = look.target > 0 ? Math.max(0.12f, Math.min(0.62f, look.target)) : 0.42f;
             // Para as estatísticas chega uma zona em cada cinco, espalhadas.
             int few = lum.length > 60000 ? 5 : 1;
@@ -307,6 +362,7 @@ final class Develop {
             for (int round = 0; round < 3; round++) { expose(target); levels(); }
             expose(target);
             if (look.reference != null && look.reference.length > 200) follow(look.reference, look.match);
+            if (look.fixed != null) { look.fixed.exposure = exposure; look.fixed.black = black; look.fixed.stretch = stretch; look.fixed.curve = curve; look.fixed.set = true; }
         }
 
         /** Luz e luz da zona de alguns pontos, em log2. */

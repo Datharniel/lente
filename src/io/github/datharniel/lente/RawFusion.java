@@ -33,6 +33,10 @@ final class RawFusion {
         float[] distortion, intrinsic;
         /** Zoom: recorte central. */
         float zoom = 1;
+        /** Distância focal em píxeis deste RAW, aproximada. */
+        float focal;
+        /** Píxeis quentes já localizados; sem mapa procuram-se em cada foto, o que com estrelas não serve. */
+        java.util.BitSet hot;
     }
 
     interface Progress { void at(float p); }
@@ -82,7 +86,7 @@ final class RawFusion {
             src = b.duplicate();
             this.m = m;
             for (int i = 0; i < 4; i++) scale[i] = 1 / (m.white - m.black[i]);
-            hot = 12 * (float) Math.sqrt(m.s * 0.05f + m.o) + 0.02f;
+            hot = m.hot != null ? 1e9f : 12 * (float) Math.sqrt(m.s * 0.05f + m.o) + 0.02f;
         }
 
         void load(int y, int n) {
@@ -94,7 +98,7 @@ final class RawFusion {
             if (size == 0) return;
             src.position(y * w);
             src.get(raw, 0, size);
-            if (Native.ON && Native.normal(raw, v, w, rows, y, m.black, scale, hot)) return;
+            if (Native.ON && Native.normal(raw, v, w, rows, y, m.black, scale, hot)) { cool(); return; }
             for (int r = 0; r < rows; r++) {
                 int q = ((y + r) & 1) * 2, i = r * w;
                 for (int x = 0; x < w; x++, i++) {
@@ -107,6 +111,21 @@ final class RawFusion {
                 if (c < hot || c < 2.5f * v[i - 2] + hot) continue;
                 float a = Math.max(Math.max(v[i - 2], v[i + 2]), Math.max(v[i - 2 * w], v[i + 2 * w]));
                 if (c > 2.5f * a + hot) v[i] = a;
+            }
+            cool();
+        }
+
+        private void cool() {
+            if (m.hot == null) return;
+            int w = m.w;
+            for (int k = m.hot.nextSetBit(y0 * w); k >= 0 && k < (y0 + rows) * w; k = m.hot.nextSetBit(k + 1)) {
+                int i = k - y0 * w, x = k % w, n = 0;
+                float s = 0;
+                if (x >= 2) { s += v[i - 2]; n++; }
+                if (x < w - 2) { s += v[i + 2]; n++; }
+                if (i >= 2 * w) { s += v[i - 2 * w]; n++; }
+                if (i + 2 * w < rows * w) { s += v[i + 2 * w]; n++; }
+                if (n > 0) v[i] = s / n;
             }
         }
     }
@@ -311,6 +330,11 @@ final class RawFusion {
             }
             progress.at(0.08f + 0.27f * (i + 1) / n);
         }
+        return combine(frames, m, refI, ref, t, flows, used, progress);
+    }
+
+    /** Junta fotos cujo alinhamento já se sabe: t[i] e flows[i] levam da referência para a foto i; null = não usar. */
+    static Linear combine(final List<ShortBuffer> frames, final Meta m, int refI, final Fusion.Gray ref, final double[][] t, final Flow[] flows, int used, final Progress progress) throws Exception {
         fit(m);   // também sem distorção: o último píxel do sensor não tem vizinhos para a cor
         final int[] size = outSize(m);
         final Linear out = new Linear(size[0], size[1]);
@@ -359,7 +383,7 @@ final class RawFusion {
     }
 
     /** Coordenadas do sensor de um píxel de saída, com a distorção da lente corrigida. */
-    private static void toSensor(Meta m, int outW, int outH, float x, float y, float[] p) {
+    static void toSensor(Meta m, int outW, int outH, float x, float y, float[] p) {
         double s = m.w / m.zoom / outW, ox = (m.w - m.w / m.zoom) / 2, oy = (m.h - (double) s * outH) / 2;
         double rx = ox + (x + 0.5) * s - 0.5, ry = oy + (y + 0.5) * s - 0.5;
         if (m.distortion != null && m.intrinsic != null) {

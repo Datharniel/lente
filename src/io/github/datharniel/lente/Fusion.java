@@ -118,6 +118,37 @@ final class Fusion {
         return refine(patches(refImg), patches(curImg), refImg.w(), refImg.h(), 1, 64, 4, 12, coarse(ref, cur));
     }
 
+    /**
+     * Alinhamento quando parte grande da cena se mexe toda para o mesmo lado, como um rio: experimenta também a partir
+     * da posição da foto anterior, e fica com o que acerta em mais zonas da imagem.
+     */
+    static double[] align(Img refImg, Gray[] ref, Img curImg, Gray[] cur, double[] guess) {
+        double[] a = coarse(ref, cur), b = blocks(ref, cur, guess, 4);
+        double[] best = agree(ref[0], cur[0], b) <= agree(ref[0], cur[0], a) * 1.02 ? b : a;
+        return refine(patches(refImg), patches(curImg), refImg.w(), refImg.h(), 1, 64, 4, 12, best);
+    }
+
+    /** Diferença típica entre zonas correspondentes: a mediana não liga ao que se mexe em menos de metade da foto. */
+    static double agree(Gray a, Gray b, double[] t) {
+        int cols = 16, rows = 12, k = 0;
+        double[] all = new double[cols * rows];
+        for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+            int x0 = a.w * i / cols, x1 = a.w * (i + 1) / cols, y0 = a.h * j / rows, y1 = a.h * (j + 1) / rows, n = 0;
+            double s = 0, m = 0;
+            for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+                double fx = up(x, 4), fy = up(y, 4);
+                int px = (int) Math.round(down(t[0] * fx + t[1] * fy + t[2], 4)), py = (int) Math.round(down(t[3] * fx + t[4] * fy + t[5], 4));
+                if (px < 0 || py < 0 || px >= b.w || py >= b.h) continue;
+                float d = a.p[y * a.w + x] - b.p[py * b.w + px];
+                s += d * d; m += d; n++;
+            }
+            if (n > 20) all[k++] = s / n - (m / n) * (m / n);
+        }
+        if (k == 0) return Double.MAX_VALUE;
+        Arrays.sort(all, 0, k);
+        return all[k / 2];
+    }
+
     /** Alinhamento só com as pirâmides (de 1/32 a 1/4 do tamanho). */
     static double[] coarse(Gray[] ref, Gray[] cur) {
         double[] t = identity();
@@ -138,9 +169,14 @@ final class Fusion {
             if (v < best) { best = v; bx = dx; by = dy; }
         }
         t[2] = bx * 32; t[5] = by * 32;
-        // 2. blocos, cada vez com mais detalhe
+        return blocks(ref, cur, t, 1);
+    }
+
+    /** Blocos, cada vez com mais detalhe, a partir de uma posição aproximada. */
+    private static double[] blocks(Gray[] ref, Gray[] cur, double[] t, int least) {
         int[] tile = {32, 32, 24}, search = {2, 3, 3};
-        for (int l = 2; l >= 0; l--) t = refine(patches(ref[l]), patches(cur[l]), ref[l].w, ref[l].h, 4 << l, tile[l], search[l], l == 0 ? 20 : 14, t);
+        // least: níveis tão pequenos que só levam uns blocos decidem mal quando algo grande se mexe.
+        for (int l = 2; l >= 0; l--) if (ref[l].w >= least * tile[l]) t = refine(patches(ref[l]), patches(cur[l]), ref[l].w, ref[l].h, 4 << l, tile[l], search[l], l == 0 ? 20 : 14, t);
         return t;
     }
 
@@ -268,7 +304,7 @@ final class Fusion {
     // ---- reamostragem ----
 
     /** Linhas y0..y1 da referência lidas da foto alinhada. Alfa 0 = fora da foto. */
-    private static int[] warp(Img src, double[] t, int w, int y0, int y1) {
+    static int[] warp(Img src, double[] t, int w, int y0, int y1) {
         int sw = src.w(), sh = src.h();
         int[] out = new int[w * (y1 - y0)];
         double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
