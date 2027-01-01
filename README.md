@@ -8,7 +8,7 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
-[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.6.0, com panorâmicas, selfies a ,5, as fotos anteriores dentro da app e uma Limpa que mede a luz.
+[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.6.1, com panorâmicas, as fotos anteriores dentro da app e uma Limpa que mede a luz.
 
 ## Instalar
 
@@ -29,7 +29,7 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
   - **Pano**: carrega, roda devagar para um dos lados, para cima ou para baixo, e carrega outra vez para acabar. Dá até uma volta inteira. A app segue a rotação, tira cada foto no momento certo e junta-as no fim.
   - **Pilha**: marca o ponto mais próximo e o mais distante, e a app junta até 15 fotos numa toda focada. Com o telemóvel apoiado.
 - **Vídeo**, na câmara de filmar ao lado do obturador: 4K ou 1080p, a 24, 30 ou 60 fps conforme a câmara, com os mesmos controlos manuais, zoom entre lentes a gravar, pausa, estabilização e som.
-- **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente. As câmaras da frente não têm ,5; por isso o ,5 das selfies usa a ultra grande angular de trás: vira o telemóvel, carrega no volume e conta três apitos.
+- **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente. Nas selfies, o ,8 é o mais aberto que a câmara da frente dá.
 - **Miniatura**, em baixo à esquerda: abre as fotos e os vídeos tirados com a Lente, para passar com o dedo, ampliar, partilhar ou apagar.
 - **Barra de cima**: flash ou luz contínua (nas selfies, o flash é o ecrã), contornos de foco, lupa, memórias (conjuntos guardados com nome) e menu (grelha, nível, histograma, zebras, RAW, temporizador, atualizações).
 - **Definições rápidas**: há um botão Lente para juntar ao painel do Android.

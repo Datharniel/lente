@@ -140,12 +140,8 @@ final class Settings {
         choose();
     }
 
-    /**
-     * As câmaras da frente não têm ,5: o mais aberto delas vem primeiro, com o valor verdadeiro. O ,5 das selfies usa a
-     * ultra grande angular de trás, sem se ver o ecrã.
-     */
+    /** As câmaras da frente não têm ,5: o mais aberto delas vem primeiro, com o valor verdadeiro. */
     private void fillFront(List<Lens> lenses) {
-        for (Lens l : all) if (!l.front && !l.isMain() && l.ratio < 0.75f) { chips.add(new Chip(Optics.zoomLabel(l.ratio), l, l.ratio, false)); break; }
         for (Lens l : lenses) {
             chips.add(new Chip(Optics.zoomLabel(l.zoomMin), l, l.zoomMin, false));
             if (l.zoomMin < 0.95f && l.zoomMax >= 1) chips.add(new Chip("1", l, 1, false));
@@ -155,9 +151,6 @@ final class Settings {
     }
 
     boolean frontLens() { return lens != null && lens.front; }
-
-    /** Selfie com a câmara de trás: a pessoa não vê o ecrã. */
-    boolean blindSelfie() { return front && lens != null && !lens.front; }
 
     /** Tudo na mesma câmara lógica, exceto a macro quando é outra lente: essa fica presa e sem zoom. */
     private void fillVideo(List<Lens> lenses) {
@@ -248,6 +241,7 @@ final class Settings {
             setVideo(v.length > 11 && Boolean.parseBoolean(v[11]));
             if (f != front && !flip()) { setVideo(wasVideo); return false; }
             for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(v[0])) to = i;
+            if (to < 0 && front && v[0].equals(",5")) to = 0;   // memória de uma selfie a ,5, da 1.6.0
             if (to < 0) { undo(was); setVideo(wasVideo); return false; }
             boolean fa = Boolean.parseBoolean(v[1]), ea = Boolean.parseBoolean(v[4]);
             float fp = Float.parseFloat(v[2]), z = Float.parseFloat(v[3]);

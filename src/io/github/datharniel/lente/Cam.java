@@ -43,8 +43,6 @@ final class Cam {
         void onRawBurst(RawBurst burst);
         /** Uma foto da panorâmica e o meio da exposição, no relógio dos sensores. */
         void onPano(byte[] data, long time);
-        /** Número de caras à vista, nas selfies às cegas. */
-        void onFaces(int n);
         void onSequence(int type, List<byte[]> frames, float crop, String name);
         void onError(String message);
     }
@@ -289,7 +287,6 @@ final class Cam {
         stopVideo();
         lens = s.lens;
         regions = null; focusing = false; capturing = false; metering = false; metered = false; dropSequence();
-        faces = 0;
         if (s.video) attemptVideo(0); else attempt(0);
     }
 
@@ -543,8 +540,6 @@ final class Cam {
         b.set(CaptureRequest.CONTROL_AE_LOCK, seq != null && s.expAuto);
         b.set(CaptureRequest.CONTROL_AWB_LOCK, seq != null);
         b.set(CaptureRequest.CONTROL_AWB_MODE, Settings.WB_MODES[s.wb]);
-        if (s.blindSelfie() && !still && has(chars().get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES), CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE))
-            b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE);
         b.set(CaptureRequest.FLASH_MODE, s.light == Settings.LIGHT_TORCH && lens.flash ? CameraMetadata.FLASH_MODE_TORCH
                 // Com exposição manual o flash é pedido à mão, só na foto.
                 : flash && still && !s.expAuto ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
@@ -602,7 +597,6 @@ final class Cam {
                 Integer iso = r.get(CaptureResult.SENSOR_SENSITIVITY);
                 if (t != null) s.liveTimeNs = t;
                 if (iso != null) s.liveIso = iso;
-                if (s.blindSelfie()) countFaces(total, r);
                 if (focusing) {
                     Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
                     if (af == null) af = total.get(CaptureResult.CONTROL_AF_STATE);
@@ -637,17 +631,6 @@ final class Cam {
                 if (frame++ % 4 == 0) out.onLive();
             }
         };
-    }
-
-    private int faces, facesSeen, facesFor;
-
-    private void countFaces(CaptureResult logical, CaptureResult physical) {
-        android.hardware.camera2.params.Face[] f = logical.get(CaptureResult.STATISTICS_FACES);
-        if (f == null || f.length == 0) f = physical.get(CaptureResult.STATISTICS_FACES);
-        int n = f == null ? 0 : f.length;
-        facesFor = n == facesSeen ? facesFor + 1 : 0;
-        facesSeen = n;
-        if (facesFor == 6 && n != faces) { faces = n; out.onFaces(n); }
     }
 
     // ---- fotografia ----

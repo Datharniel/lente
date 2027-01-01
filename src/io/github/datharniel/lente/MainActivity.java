@@ -157,7 +157,6 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         main.removeCallbacks(peakLoop);
         sensors.unregisterListener(this);
         endPano();   // junta o que já houver
-        if (tone != null) { tone.release(); tone = null; }
         hud.burst = 0;
         hud.shotProgress = -1;
         stopCountdown();
@@ -244,7 +243,6 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         onTick();
         Lens before = s.lens;
         boolean was = s.isMacro();
-        stopCountdown();
         s.select(i);
         changed(before, was);
     }
@@ -253,7 +251,6 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         if (s.isMacro() && !was) { peakingBeforeMacro = s.peaking; s.peaking = true; hud.showToast("Macro: aproxima até os contornos acenderem"); }
         else if (!s.isMacro() && was) s.peaking = peakingBeforeMacro;
         if (s.frontLens() && s.light == Settings.LIGHT_TORCH) s.light = Settings.LIGHT_OFF;
-        if (s.blindSelfie() && s.lens != before) explainBlind();
         cam.cancelFocus();
         if (s.lens != before) { hud.switching(true); cam.configure(); } else onSettings();
         hud.invalidate();
@@ -439,7 +436,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         }
         if (cam.isRecording()) { toggleVideo(); return; }
         // No tripé, dois segundos para o toque no ecrã deixar de abanar o telemóvel.
-        int wait = s.timer > 0 ? s.timer : s.blindSelfie() ? 3 : tripodNow() && cam.canMergeRaw() ? 2 : 0;
+        int wait = s.timer > 0 ? s.timer : tripodNow() && cam.canMergeRaw() ? 2 : 0;
         if (wait > 0) { countdown = wait; main.post(count); } else shoot();
     }
 
@@ -447,7 +444,6 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         @Override public void run() {
             hud.countdown = countdown;
             hud.invalidate();
-            if (s.blindSelfie()) beep(countdown == 0 ? android.media.ToneGenerator.TONE_PROP_ACK : android.media.ToneGenerator.TONE_PROP_BEEP);
             if (countdown == 0) { shoot(); return; }
             onTick();
             countdown--;
@@ -989,29 +985,6 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 hud.invalidate();
             } });
         } });
-    }
-
-    // ---- selfie com a câmara de trás ----
-
-    private android.media.ToneGenerator tone;
-
-    private void beep(int type) {
-        try {
-            if (tone == null) tone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90);
-            tone.startTone(type, 150);
-        } catch (RuntimeException e) { /* sem som */ }
-    }
-
-    @Override public void onFaces(int n) {
-        if (resumed && s.blindSelfie() && n > 0 && countdown == 0 && !hud.busy) beep(n == 1 ? android.media.ToneGenerator.TONE_PROP_BEEP : android.media.ToneGenerator.TONE_PROP_BEEP2);
-    }
-
-    private void explainBlind() {
-        SharedPreferences p = getPreferences(MODE_PRIVATE);
-        if (p.getBoolean("blindHelp", false)) { hud.showToast("Vira o telemóvel e carrega no volume"); return; }
-        p.edit().putBoolean("blindHelp", true).apply();
-        new AlertDialog.Builder(this).setTitle("Selfie ,5").setMessage("A câmara da frente não tem ,5, por isso esta selfie usa a ultra grande angular de trás.\n\nVira o telemóvel ao contrário. Apita quando vê a tua cara. Carrega numa tecla de volume: conta três apitos e dispara.")
-                .setPositiveButton("Está bem", null).show();
     }
 
     // ---- fotos anteriores ----
