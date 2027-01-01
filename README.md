@@ -8,8 +8,6 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
 
 ![Imagens da interface, com cenas ilustradas em vez de fotografias](preview.png)
 
-[Versão de teste](https://github.com/Datharniel/lente/raw/main/dist/Lente-teste.apk): agora a 1.6.1, com panorâmicas, as fotos anteriores dentro da app e uma Limpa que mede a luz.
-
 ## Instalar
 
 1. No telemóvel, abre a ligação acima e descarrega o ficheiro.
