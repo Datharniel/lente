@@ -94,6 +94,7 @@ final class RawFusion {
             if (size == 0) return;
             src.position(y * w);
             src.get(raw, 0, size);
+            if (Native.ON && Native.normal(raw, v, w, rows, y, m.black, scale, hot)) return;
             for (int r = 0; r < rows; r++) {
                 int q = ((y + r) & 1) * 2, i = r * w;
                 for (int x = 0; x < w; x++, i++) {
@@ -130,7 +131,6 @@ final class RawFusion {
 
     static final int TW = 64, TH = 48;
 
-    /** Reduz uma foto a TW×TH em cinzento, com recorte central; devolve o brilho médio (0..1, sRGB). */
     /** Mede uma foto RAW: {zona mais clara, fração rebentada}, no centro que o zoom deixa ver. stride em amostras. */
     static float[] meter(ShortBuffer b, int stride, int w, int h, float black, float white, float zoom) {
         int[] hist = new int[1001];
@@ -145,6 +145,7 @@ final class RawFusion {
         return new float[]{k / 1000f, over / (float) Math.max(1, n)};
     }
 
+    /** Reduz uma foto a TW×TH em cinzento, com recorte central; devolve o brilho médio (0..1, sRGB). */
     static float shrink(int[] px, int w, int h, float crop, float[] out) {
         double x0 = (w - w / crop) / 2, y0 = (h - h / crop) / 2, sx = w / crop / TW, sy = h / crop / TH, all = 0;
         for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
@@ -222,7 +223,8 @@ final class RawFusion {
                 int bx = (int) Math.round(px), by = (int) Math.round(py);
                 if (bx < r || by < r || bx + n + r > cur.w || by + n + r > cur.h) continue;
                 int best = 0;
-                for (int s = 0; s < cost.length; s++) {
+                if (Native.ON && Native.costs(ref.p, ref.w, ref.h, x, y, cur.p, cur.w, cur.h, bx, by, n, r, cost)) { for (int s = 1; s < cost.length; s++) if (cost[s] < cost[best]) best = s; }
+                else for (int s = 0; s < cost.length; s++) {
                     int ox = bx + s % side - r, oy = by + s / side - r;
                     double ss = 0, sm = 0;
                     for (int q = 0; q < n; q++) {
@@ -396,7 +398,8 @@ final class RawFusion {
 
     private static void mergeStrip(List<ShortBuffer> frames, Meta m, Linear out, Fusion.Gray ref, char[] refColor, int refI, double[][] t, Flow[] flows, int y0, int y1) {
         final int w = out.w, rows = y1 - y0, n = w * rows;
-        float[] nr = new float[n], dr = new float[n], ng = new float[n], dg = new float[n], nb = new float[n], db = new float[n], d2 = new float[n];
+        // Por píxel: soma e peso do vermelho, do verde e do azul, e a soma dos quadrados dos pesos do verde.
+        float[] acc = new float[8 * n];
         final int nx = w / NODE + 2, ny = rows / NODE + 2;
         // Nós da grelha: posição no sensor de referência.
         float[] gx = new float[nx * ny], gy = new float[nx * ny], p = new float[2];
@@ -414,7 +417,7 @@ final class RawFusion {
         kernels(ref, h0, h1, ka, kb, kc, m, scale < 0.75);
         Expect expect = new Expect(refColor, m, h0, h1);
         float[] robust = new float[ka.length], fx = new float[nx * ny], fy = new float[nx * ny];
-        int[] cfa = colors(m.cfa);
+        int[] cfa = colors(m.cfa), dims = {w, rows, nx, m.w, 0, 0, hw, h0, h1};
         int c00 = cfa[0], c01 = cfa[1], c10 = cfa[2], c11 = cfa[3];
         for (int f = 0; f < frames.size(); f++) {
             boolean isRef = f == refI;
@@ -436,6 +439,8 @@ final class RawFusion {
             r.load(a0, (int) Math.ceil(hi) + 12 - a0);
             if (r.rows < 4) continue;
             if (isRef) Arrays.fill(robust, 1); else robustness(expect, r, m, t[f], flows[f], robust);
+            dims[4] = r.y0; dims[5] = r.rows;
+            if (Native.ON && Native.gather(dims, cfa, fx, fy, gx, gy, robust, ka, kb, kc, r.v, acc)) continue;
             float[] v = r.v;
             int mw = m.w, ymin = r.y0 + 1, ymax = r.y0 + r.rows - 2;
             for (int y = 0; y < rows; y++) {
@@ -456,6 +461,7 @@ final class RawFusion {
                         float rob = robust[hk];
                         if (rob <= 0.004f) continue;
                         float a = ka[hk], b = kb[hk], c = kc[hk];
+                        int t8 = 8 * o;
                         for (int j = -1; j <= 1; j++) {
                             float dy = iy + j - sy;
                             int row = (iy + j - r.y0) * mw + ix, odd = (iy + j) & 1;
@@ -464,11 +470,11 @@ final class RawFusion {
                                 float dx = ix + i - sx, q = dx * (a * dx + b2) + cyy;
                                 int col = odd == 0 ? (((ix + i) & 1) == 0 ? c00 : c01) : (((ix + i) & 1) == 0 ? c10 : c11);
                                 float val = v[row + i];
-                                if (col == 1) { float e = rob * exp(q) + 1e-7f * rob; ng[o] += e * val; dg[o] += e; d2[o] += e * e; }
+                                if (col == 1) { float e = rob * exp(q) + 1e-7f * rob; acc[t8 + 2] += e * val; acc[t8 + 3] += e; acc[t8 + 6] += e * e; }
                                 else {
                                     // R e B têm metade das amostras: núcleo mais largo
                                     float e = rob * exp(q * 0.45f) + 1e-7f * rob;
-                                    if (col == 0) { nr[o] += e * val; dr[o] += e; } else { nb[o] += e * val; db[o] += e; }
+                                    if (col == 0) { acc[t8] += e * val; acc[t8 + 1] += e; } else { acc[t8 + 4] += e * val; acc[t8 + 5] += e; }
                                 }
                             }
                         }
@@ -476,13 +482,14 @@ final class RawFusion {
                 }
             }
         }
-        colour(m, out, y0, y1, gx, gy, nx, nr, dr, ng, dg, nb, db, d2);
+        colour(m, out, y0, y1, gx, gy, nx, acc);
     }
 
     /** Forma do núcleo em cada ponto: estreito em detalhe, alongado ao longo de contornos, largo em zonas lisas. */
     private static void kernels(Fusion.Gray g, int h0, int h1, float[] ka, float[] kb, float[] kc, Meta m, boolean fine) {
         int w = g.w;
         float sigma = 255 * (float) Math.sqrt(m.s) / 4;   // desvio de um ponto a meia resolução
+        if (Native.ON && Native.kernels(g.p, w, g.h, h0, h1, ka, kb, kc, sigma, fine ? 0.34f : 0.42f)) return;
         for (int y = h0; y < h1; y++) for (int x = 0; x < w; x++) {
             float xx = 0, xy = 0, yy = 0;
             int cy = Math.max(2, Math.min(g.h - 3, y)), cx = Math.max(2, Math.min(w - 3, x));
@@ -499,26 +506,33 @@ final class RawFusion {
             float coh = l1 + l2 > 0 ? (l1 - l2) / (l1 + l2 + floor) : 0;
             float sharp = fine ? 0.34f : 0.42f, flat = 0.85f;
             float across = flat + (sharp - flat) * detail, along = Math.min(flat, across * (1 + 1.1f * coh * coh * detail));
-            float ang = 0.5f * (float) Math.atan2(2 * xy, xx - yy), c = (float) Math.cos(ang), s = (float) Math.sin(ang);
-            float p = 0.5f / (across * across), q = 0.5f / (along * along);
+            float c = dif > 0 ? (xx - yy) / dif : 1, s = dif > 0 ? 2 * xy / dif : 0;   // do dobro do ângulo do contorno
+            float p = 0.5f / (across * across), q = 0.5f / (along * along), mid = (p + q) / 2, off = (p - q) / 2;
             int o = (y - h0) * w + x;
-            ka[o] = p * c * c + q * s * s; kc[o] = p * s * s + q * c * c; kb[o] = (p - q) * c * s;
+            ka[o] = mid + off * c; kc[o] = mid - off * c; kb[o] = off * s;
         }
     }
 
     /** Cores da referência numa faixa e a diferença que se perdoa em cada ponto por causa de contornos. */
     private static final class Expect {
-        final float[] ref, tol;
+        float[] ref, tol;
         final int w, rows, h0;
         /** Áreas de trabalho, reaproveitadas de foto para foto. */
-        final float[] diff, tmp, z, min;
+        float[] diff, tmp, z, min;
+        /** Para a versão em C: o mesmo com quatro casas por ponto. */
+        private float[] ref4, tol4, nodes, work;
 
         Expect(char[] color, Meta m, int h0, int h1) {
             w = m.w / 2; rows = h1 - h0; this.h0 = h0;
             int n = w * rows;
-            ref = new float[3 * n]; tol = new float[3 * n]; diff = new float[3 * n]; tmp = new float[3 * n]; z = new float[n]; min = new float[n];
-            for (int i = 0, k = h0 * w * 3; i < ref.length; i++) ref[i] = color[k + i] / 60000f;
             float var = m.s / 4, four = 4 * (float) Math.sqrt(var);
+            if (Native.ON) {
+                ref4 = new float[4 * n]; tol4 = new float[4 * n]; nodes = new float[2 * (w / 16 + 2) * rows];
+                if (Native.expect(color, w, h0, h1, four, ref4, tol4)) return;
+                ref4 = null;
+            }
+            ref = new float[3 * n]; tol = new float[3 * n];
+            for (int i = 0, k = h0 * w * 3; i < ref.length; i++) ref[i] = color[k + i] / 60000f;
             for (int y = 0; y < rows; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) {
                 float lo = 9, hi = -9;
                 for (int j = Math.max(0, y - 1); j <= Math.min(rows - 1, y + 1); j++) for (int i = Math.max(0, x - 1); i <= Math.min(w - 1, x + 1); i++) {
@@ -528,10 +542,34 @@ final class RawFusion {
                 tol[3 * (y * w + x) + c] = 0.10f * Math.max(0, hi - lo - four);
             }
         }
+
+        boolean fast(Rows r, Meta m, double[] t, Flow fl, float[] out) {
+            if (ref4 == null) return false;
+            int k = w / 16 + 2, have = (r.y0 + r.rows) / 2 - (r.y0 + 1) / 2, size = 4 * w * have + 10 * w * rows;
+            if (have < 2) return false;
+            if (work == null || work.length < size) work = new float[size];
+            for (int y = 0; y < rows; y++) {
+                float ry = 2 * (y + h0) + 0.5f;
+                for (int i = 0; i < k; i++) {
+                    float rx = 32 * i + 0.5f;
+                    nodes[2 * k * y + i] = ((float) (t[0] * rx + t[1] * ry + t[2]) + bilinear(fl.x, fl.w, fl.h, rx / FLOW, ry / FLOW) - 0.5f) / 2;
+                    nodes[2 * k * y + k + i] = ((float) (t[3] * rx + t[4] * ry + t[5]) + bilinear(fl.y, fl.w, fl.h, rx / FLOW, ry / FLOW) - 0.5f) / 2;
+                }
+            }
+            return Native.robust(r.v, m.w, r.y0, r.rows, ref4, tol4, w, rows, nodes, colors(m.cfa), m.s, m.o / m.s, work, out);
+        }
+
+        /** Área de trabalho da versão em Java, e as cores nas três casas que ela usa. */
+        void space() {
+            if (ref == null) { int n = w * rows; ref = new float[3 * n]; tol = new float[3 * n]; for (int i = 0; i < n; i++) for (int c = 0; c < 3; c++) { ref[3 * i + c] = ref4[4 * i + c]; tol[3 * i + c] = tol4[4 * i + c]; } }
+            if (diff == null) { int n = w * rows; diff = new float[3 * n]; tmp = new float[3 * n]; z = new float[n]; min = new float[n]; }
+        }
     }
 
     /** Peso de cada zona de uma foto: 1 se coincide com a referência dentro do grão, 0 se algo se mexeu. */
     private static void robustness(Expect e, Rows r, Meta m, double[] t, Flow fl, float[] out) {
+        if (e.fast(r, m, t, fl, out)) return;
+        e.space();
         final int w = e.w, rows = e.rows, avail0 = (r.y0 + 1) / 2, avail1 = (r.y0 + r.rows) / 2, step = 16, gone = 1000;
         float[] diff = e.diff, tmp = e.tmp, z = e.z, min = e.min, ref = e.ref;
         float[][] cur = new float[Math.max(0, avail1 - avail0)][];
@@ -579,14 +617,15 @@ final class RawFusion {
     }
 
     /** Vinhetagem, equilíbrio de brancos e altas luzes. */
-    private static void colour(Meta m, Linear out, int y0, int y1, float[] gx, float[] gy, int nx,
-                               float[] nr, float[] dr, float[] ng, float[] dg, float[] nb, float[] db, float[] d2) {
+    private static void colour(Meta m, Linear out, int y0, int y1, float[] gx, float[] gy, int nx, float[] acc) {
         int w = out.w;
         for (int y = 0; y < y1 - y0; y++) {
             float fj = (y % NODE) / (float) NODE;
             for (int x = 0, o = y * w, q = (y + y0) * w; x < w; x++, o++, q++) {
-                if (dg[o] <= 0 || dr[o] <= 0 || db[o] <= 0) continue;
-                float r = nr[o] / dr[o], g = ng[o] / dg[o], b = nb[o] / db[o];
+                int t = 8 * o;
+                float dr = acc[t + 1], dg = acc[t + 3], db = acc[t + 5];
+                if (dg <= 0 || dr <= 0 || db <= 0) continue;
+                float r = acc[t] / dr, g = acc[t + 2] / dg, b = acc[t + 4] / db;
                 float top = Math.max(r, Math.max(g, b));
                 float lr = 1, lg = 1, lb = 1;
                 if (m.shading != null) {
@@ -611,7 +650,7 @@ final class RawFusion {
                 }
                 out.r[q] = enc(r); out.g[q] = enc(g); out.b[q] = enc(b);
                 if (((y + y0) & 1) == 0 && (x & 1) == 0)
-                    out.grain[((y + y0) / 2) * ((w + 1) / 2) + x / 2] = (byte) Math.min(255, Math.round(100 * Math.sqrt(d2[o] * lg) / dg[o]));
+                    out.grain[((y + y0) / 2) * ((w + 1) / 2) + x / 2] = (byte) Math.min(255, Math.round(100 * Math.sqrt(acc[t + 6] * lg) / dg));
             }
         }
     }

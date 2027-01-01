@@ -549,13 +549,14 @@ final class Fusion {
                 if (x >= 0) b[y * w + x] = s / (Math.min(w - 1, x + r) - Math.max(0, x - r) + 1);
             }
         }
-        for (int x = 0; x < w; x++) {
-            float s = 0;
-            for (int y = -r; y < h; y++) {
-                if (y + r < h) s += b[(y + r) * w + x];
-                if (y - r - 1 >= 0) s -= b[(y - r - 1) * w + x];
-                if (y >= 0) { float v = s / (Math.min(h - 1, y + r) - Math.max(0, y - r) + 1); c[y * w + x] = positive ? Math.max(0, v) : v; }
-            }
+        // Por linhas e não por colunas: a memória agradece e o resultado é o mesmo.
+        float[] s = new float[w];
+        for (int y = -r; y < h; y++) {
+            if (y + r < h) for (int x = 0, i = (y + r) * w; x < w; x++, i++) s[x] += b[i];
+            if (y - r - 1 >= 0) for (int x = 0, i = (y - r - 1) * w; x < w; x++, i++) s[x] -= b[i];
+            if (y < 0) continue;
+            int n = Math.min(h - 1, y + r) - Math.max(0, y - r) + 1;
+            for (int x = 0, i = y * w; x < w; x++, i++) { float v = s[x] / n; c[i] = positive ? Math.max(0, v) : v; }
         }
         return c;
     }

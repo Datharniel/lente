@@ -87,8 +87,10 @@ final class Develop {
         final Tone tone = look.plain > 0 ? null : new Tone(lf, uf, vf, w, h, hw, hh, m, bias, in.frames, look);
         progress.at(0.93f);
         final float[] c = m.ccm;
+        final float[] all = tone == null ? null : new float[]{c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], br, bg, bb, look.sharpen, sigmaL, SCALE, tone.exposure, tone.shadows, tone.saturation, tone.clarity, tone.floor, tone.black, tone.stretch, 0};
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
             int[] o = new int[w * (y1 - y0)];
+            if (Native.ON && tone != null && Native.finish(new int[]{w, h, hw, hh, y0, y1, tone.w, tone.h}, all, lf, uf, vf, tone.a, tone.b, SRGB, tone.curve, o)) { out.set(o, y0, y1 - y0); return; }
             for (int y = y0; y < y1; y++) {
                 float cy = (y - 0.5f) / 2;
                 int jy = Math.max(0, Math.min(hh - 2, (int) Math.floor(cy)));
@@ -145,6 +147,7 @@ final class Develop {
     private static void chroma(final float[] l, final float[] u, final float[] v, final float[] ou, final float[] ov, final int w, final int h, final int step,
                                final byte[] grain, final int gw, final float sigmaL, final float sigmaC) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            if (Native.ON && Native.chroma(l, u, v, ou, ov, w, h, y0, y1, step, grain, gw, sigmaL, sigmaC)) return;
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[y * gw + x] & 255) / 100f + 0.02f;
@@ -198,6 +201,7 @@ final class Develop {
     private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength,
                              final float[] weak, final int hw, final int hh) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
+            if (Native.ON && Native.luma(l, out, w, h, y0, y1, step, grain, gw, sigma * SCALE, strength, weak, hw, hh)) return;
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f + 0.01f;
@@ -270,13 +274,13 @@ final class Develop {
         /** Abaixo disto é tudo grão: as curvas não o tratam como luz. */
         final float floor;
 
-        Tone(char[] l, float[] u, float[] v, int fw, int fh, int hw, int hh, RawFusion.Meta m, float bias, int frames, Look look) {
+        Tone(final char[] l, final float[] u, final float[] v, final int fw, final int fh, final int hw, final int hh, final RawFusion.Meta m, final float bias, int frames, Look look) throws Exception {
             w = Math.max(2, fw / D); h = Math.max(2, fh / D);
             shadows = look.shadows; saturation = look.saturation; clarity = look.clarity;
             floor = 5e-5f + 0.06f * bias / (float) Math.sqrt(Math.max(1, frames));
-            float[] lum = new float[w * h];
-            float[] c = m.ccm;
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            final float[] lum = new float[w * h];
+            final float[] c = m.ccm;
+            Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) { for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 float s = 0, su = 0, sv = 0;
                 for (int j = 0; j < D; j++) for (int i = 0; i < D; i++) s += l[Math.min(fh - 1, y * D + j) * fw + Math.min(fw - 1, x * D + i)];
                 for (int j = 0; j < D / 2; j++) for (int i = 0; i < D / 2; i++) { int k = Math.min(hh - 1, y * D / 2 + j) * hw + Math.min(hw - 1, x * D / 2 + i); su += u[k]; sv += v[k]; }
@@ -285,7 +289,7 @@ final class Develop {
                 g = Math.max(0, g);
                 r = r * r - bias * m.wb[0]; g = g * g - bias * m.wb[1]; bl = bl * bl - bias * m.wb[2];
                 lum[y * w + x] = log(Math.max(0, luminance(c, r, g, bl)) + floor);
-            }
+            } } });
             // Filtro guiado: separa a luz de cada zona dos pormenores sem criar auréolas.
             int rad = Math.max(4, Math.max(w, h) / 18);
             float[] sq = new float[lum.length];
@@ -296,10 +300,17 @@ final class Develop {
             a = Fusion.blur2(ka, w, h, rad); b = Fusion.blur2(kb, w, h, rad);
 
             float target = look.target > 0 ? Math.max(0.12f, Math.min(0.62f, look.target)) : 0.42f;
-            for (int round = 0; round < 3; round++) { expose(lum, target); levels(lum); }
-            expose(lum, target);
-            if (look.reference != null && look.reference.length > 200) follow(lum, look.reference, look.match);
+            // Para as estatísticas chega uma zona em cada cinco, espalhadas.
+            int few = lum.length > 60000 ? 5 : 1;
+            stat = new float[lum.length / few]; statBase = new float[stat.length];
+            for (int i = 0; i < stat.length; i++) { int k = i * few; stat[i] = lum[k]; statBase[i] = a[k] * lum[k] + b[k]; }
+            for (int round = 0; round < 3; round++) { expose(target); levels(); }
+            expose(target);
+            if (look.reference != null && look.reference.length > 200) follow(look.reference, look.match);
         }
+
+        /** Luz e luz da zona de alguns pontos, em log2. */
+        private final float[] stat, statBase;
 
         /** Curva final, em sRGB, de 256 passos; null = nenhuma. */
         private float[] curve;
@@ -308,9 +319,9 @@ final class Develop {
          * Aproxima a distribuição de brilhos à da foto normal, que já traz o gosto do fabricante para esta cena, sem
          * lhe herdar os defeitos: nunca empurra luzes para o branco e a inclinação fica entre limites.
          */
-        private void follow(float[] lum, float[] ref, float amount) {
-            float[] v = new float[lum.length];
-            for (int i = 0; i < v.length; i++) v[i] = level(tone(lum, i));
+        private void follow(float[] ref, float amount) {
+            float[] v = new float[stat.length];
+            for (int i = 0; i < v.length; i++) v[i] = level(tone(i));
             Arrays.sort(v);
             float[] c = new float[257];
             int k = 0;
@@ -350,24 +361,24 @@ final class Develop {
         /** Preto e branco da fotografia, em sRGB: r' = (r - black) · stretch. */
         private float black, stretch = 1;
 
-        private void expose(float[] lum, float target) {
+        private void expose(float target) {
             float lo = -6, hi = 12;
             for (int it = 0; it < 18; it++) {
                 exposure = (lo + hi) / 2;
                 double s = 0;
-                for (int i = 0; i < lum.length; i++) s += level(tone(lum, i));
-                if (s / lum.length < target) lo = exposure; else hi = exposure;
+                for (int i = 0; i < stat.length; i++) s += level(tone(i));
+                if (s / stat.length < target) lo = exposure; else hi = exposure;
             }
         }
 
-        private float tone(float[] lum, int i) { return srgb(knee((float) ((Math.pow(2, lum[i]) - floor) * Math.pow(2, gain(a[i] * lum[i] + b[i]))))); }
+        private float tone(int i) { return srgb(knee((float) ((Math.exp(stat[i] * 0.6931472) - floor) * Math.exp(gain(statBase[i]) * 0.6931472)))); }
 
         private float level(float v) { return Math.max(0, Math.min(1, (v - black) * stretch)); }
 
         /** Dá um preto e um branco à cena, sem exagerar quando ela não os tem. */
-        private void levels(float[] lum) {
-            float[] v = new float[lum.length];
-            for (int i = 0; i < v.length; i++) v[i] = tone(lum, i);
+        private void levels() {
+            float[] v = new float[stat.length];
+            for (int i = 0; i < v.length; i++) v[i] = tone(i);
             Arrays.sort(v);
             float low = v[(int) (v.length * 0.003f)], high = v[(int) (v.length * 0.996f)];
             black = Math.max(0, Math.min(0.09f, low - 0.02f));

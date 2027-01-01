@@ -37,9 +37,12 @@ public class RawFusionTest {
         FusionTest.Mem o = new FusionTest.Mem(l.w, l.h); Develop.Look k = new Develop.Look(); if (plain) k.plain = (float) (1 / expo); Develop.run(l, m, k, o, new RawFusion.Progress() { public void at(float p) {} }); return o;
     }
 
-    public static void main(String[] a) throws Exception {
+    static void world() throws Exception {
         BufferedImage b = FusionTest.gauss(FusionTest.scene(1500, 1150), .8); SW = b.getWidth(); SH = b.getHeight(); S = new float[3][SW * SH];
         for (int i = 0; i < SW * SH; i++) { int c = b.getRGB(i % SW, i / SW); for (int k = 0; k < 3; k++) S[k][i] = (float) lin(((c >> (16 - 8 * k)) & 255) / 255.0); }
+    }
+    public static void main(String[] a) throws Exception {
+        world();
         RawFusion.Progress none = new RawFusion.Progress() { public void at(float p) {} };
         for (int cfa = 0; cfa < 4; cfa++) for (float zoom : cfa == 0 ? new float[]{1, 2} : new float[]{1}) {
             RawFusion.Meta m = meta(800, 608, cfa, 1600); m.zoom = zoom; Random r = new Random(5); List<ShortBuffer> f = new ArrayList<ShortBuffer>(); List<double[]> mv = new ArrayList<double[]>(); double dx = 0, dy = 0, ro = 0;
