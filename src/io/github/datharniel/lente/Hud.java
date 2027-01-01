@@ -35,11 +35,11 @@ final class Hud extends View {
     }
 
     static final int T_TORCH = 0, T_PEAK = 1, T_LOUPE = 2, T_MEMORY = 3, T_MENU = 4, T_GRID = 5, T_LEVEL = 6,
-            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20, T_NOW = 21, T_ASPECT = 22, T_LOCATION = 23;
-    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Formato", "Localização", "Estabilizar", "Som", "Amostra RAW", "Autoatualizar", "Atualizar já"};
-    private static final int[] ITEMS = {T_GRID, T_LEVEL, T_HISTOGRAM, T_ZEBRA, T_RAW, T_TIMER, T_ASPECT, T_LOCATION, T_STABILIZE, T_SOUND, T_SAMPLE, T_UPDATE, T_NOW};
+            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20, T_NOW = 21, T_ASPECT = 22, T_LOCATION = 23, T_KEEP = 24;
+    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Formato", "Localização", "Original", "Estabilizar", "Som", "Amostra RAW", "Autoatualizar", "Atualizar já"};
+    private static final int[] ITEMS = {T_GRID, T_LEVEL, T_HISTOGRAM, T_ZEBRA, T_RAW, T_TIMER, T_ASPECT, T_LOCATION, T_KEEP, T_STABILIZE, T_SOUND, T_SAMPLE, T_UPDATE, T_NOW};
     static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2, SHEET_MODE = 3, SHEET_CLIP = 4;
-    private static final float[] SPACING = {9, 11, 16, 24, 16, 92};
+    private static final float[] SPACING = {9, 11, 16, 24, 16, 92, 96};
     private static final int WHITE = 0xFFFFFFFF, DIM = 0xFF9AA09C, DARK = 0xFF101411;
 
     final Settings s;
@@ -65,6 +65,8 @@ final class Hud extends View {
     /** Captura longa, que acaba com outro toque, e o que dizer entretanto. */
     boolean running;
     String status;
+    /** Primeira foto de uma dupla exposição, já na posição do visor. */
+    Bitmap ghost;
     int burst;
     /** Parado e com pouca luz: a Limpa vai usar exposições longas. */
     boolean tripod;
@@ -181,6 +183,16 @@ final class Hud extends View {
             c.drawRect(view.left, view.top, view.right, view.bottom, p);
             if (blackout < 1) { blackout = Math.max(0, blackout - 0.09f); again = true; }
         }
+        if (ghost != null && !s.video) {
+            float k = s.appCrop() * (s.loupe ? Settings.LOUPE : 1), hw = view.width() / 2 * k, hh = view.height() / 2 * k;
+            c.save();
+            c.clipRect(view);
+            r.set(view.centerX() - hw, view.centerY() - hh, view.centerX() + hw, view.centerY() + hh);
+            src.set(0, 0, ghost.getWidth(), ghost.getHeight());
+            fill(0x80FFFFFF);
+            c.drawBitmap(ghost, src, r, p);
+            c.restore();
+        }
         if (!s.video) drawFrame(c);
         if (s.grid) drawGrid(c);
         if (s.level) drawLevel(c);
@@ -215,7 +227,7 @@ final class Hud extends View {
         }
         if (message != null) {
             pill(c, message, view.centerX(), view.centerY(), 15);
-        } else if (t < toastUntil && toast != null) {
+        } else if (t < toastUntil && toast != null && !toast.isEmpty()) {
             // Com um painel aberto o aviso vai para baixo, e cresce para cima para não tapar as lentes.
             pill(c, toast, view.centerX(), sheet == NONE ? view.top + (recording || running && status != null ? 78 : 34) * d : view.bottom - (90 + 19 * (lines(toast, 14).size() - 1)) * d, 14);
             again = true;
@@ -437,7 +449,7 @@ final class Hud extends View {
         fill(0xF2161B18);
         c.drawRoundRect(r, 24 * d, 24 * d, p);
         p.setTextAlign(Paint.Align.CENTER);
-        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, s.aspect > 0, s.location, s.stabilize, s.sound, false, autoUpdate, update != null};
+        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, s.aspect > 0, s.location, s.keepPlain, s.stabilize, s.sound, false, autoUpdate, update != null};
         java.util.List<Clip> clips = sheet == SHEET_CLIP ? clips() : null;
         for (int i = 0; i < n; i++) {
             tile(i, r);
@@ -679,6 +691,13 @@ final class Hud extends View {
                 c.drawRoundRect(r, 2 * u, 2 * u, p);
                 break;
             }
+            case T_KEEP:
+                r.set(x - 9 * u, y - 7 * u, x + 4 * u, y + 7 * u);
+                c.drawRoundRect(r, 2.5f * u, 2.5f * u, p);
+                c.drawLine(x + 8 * u, y - 5 * u, x + 8 * u, y + 5 * u, p);
+                c.drawLine(x - 5.5f * u, y + 0.5f * u, x - 3.2f * u, y + 2.8f * u, p);
+                c.drawLine(x - 3.2f * u, y + 2.8f * u, x + 0.8f * u, y - 2.6f * u, p);
+                break;
             case T_LOCATION:
                 tmp.reset();
                 tmp.moveTo(x, y + 9.5f * u); tmp.lineTo(x - 5.6f * u, y + 0.6f * u);
@@ -726,6 +745,10 @@ final class Hud extends View {
             case Settings.STARS:
                 star(c, x - 2.5f * u, y + 1.5f * u, 8 * u);
                 star(c, x + 7.5f * u, y - 6.5f * u, 3.6f * u);
+                break;
+            case Settings.DOUBLE:
+                c.drawCircle(x - 3.6f * u, y, 6.4f * u, p);
+                c.drawCircle(x + 3.6f * u, y, 6.4f * u, p);
                 break;
             case Settings.PORTRAIT:
                 c.drawCircle(x, y - 4 * u, 4.4f * u, p);
@@ -809,8 +832,8 @@ final class Hud extends View {
         if (en) {
             // botão A: ligado = automático
             r.set(16 * d, valueY - 15 * d, (tab == Settings.ZOOM ? 80 : 72) * d, valueY + 15 * d);
-            String label = tab == Settings.ZOOM || tab == Settings.EV ? "Repor" : "Auto";
-            boolean reset = tab == Settings.ZOOM || tab == Settings.EV;
+            boolean reset = tab == Settings.ZOOM || tab == Settings.EV || tab == Settings.FX;
+            String label = reset ? "Repor" : "Auto";
             if (!reset || !auto) {
                 if (auto) fill(accent); else stroke(0xFF5B625D, 1.2f);
                 c.drawRoundRect(r, 15 * d, 15 * d, p);
@@ -860,7 +883,7 @@ final class Hud extends View {
             boolean on = i == s.tab;
             if (on) {
                 fill(0xFF2A302C);
-                r.set(x - 30 * d, tabsY - 16 * d, x + 30 * d, tabsY + 16 * d);
+                r.set(x - 27 * d, tabsY - 16 * d, x + 27 * d, tabsY + 16 * d);
                 c.drawRoundRect(r, 16 * d, 16 * d, p);
             }
             text(c, Settings.TABS[i], x, tabsY, 14, on ? WHITE : DIM, medium, false);

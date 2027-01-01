@@ -15,4 +15,4 @@ public class Canvas { Graphics2D g; Deque<Graphics2D> st=new ArrayDeque<>();
  public void drawArc(RectF r,float a,float w,boolean c,Paint p){sh(new Arc2D.Float(r.left,r.top,r.width(),r.height(),-a,-w,Arc2D.OPEN),p);}
  public void drawPath(Path q,Paint p){sh(q.p,p);}
  public void drawText(String t,float x,float y,Paint p){g.setColor(new java.awt.Color(p.color,true));g.setFont(p.font());float w=p.measureText(t);g.drawString(t,p.al==Paint.Align.CENTER?x-w/2:x,y);}
- public void drawBitmap(Bitmap b,Rect s,RectF r,Paint p){g.drawImage(b.i,(int)r.left,(int)r.top,(int)r.right,(int)r.bottom,s.left,s.top,s.right,s.bottom,null);} }
+ public void drawBitmap(Bitmap b,Rect s,RectF r,Paint p){Graphics2D g=(Graphics2D)this.g.create();int al=p.color>>>24;if(al>0&&al<255)g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER,al/255f));g.drawImage(b.i,(int)r.left,(int)r.top,(int)r.right,(int)r.bottom,s.left,s.top,s.right,s.bottom,null);} }

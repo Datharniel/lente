@@ -5,8 +5,8 @@ import java.util.List;
 
 /** Estado da app: o que está escolhido. O Hud desenha-o, a Cam aplica-o. */
 final class Settings {
-    static final int FOCUS = 0, ZOOM = 1, TIME = 2, ISO = 3, EV = 4, WB = 5;
-    static final String[] TABS = {"Foco", "Zoom", "Tempo", "ISO", "EV", "Cor"};
+    static final int FOCUS = 0, ZOOM = 1, TIME = 2, ISO = 3, EV = 4, WB = 5, FX = 6;
+    static final String[] TABS = {"Foco", "Zoom", "Tempo", "ISO", "EV", "Cor", "Efeito"};
     static final String[] WB_NAMES = {"Auto", "Tungsténio", "Fluorescente", "Sol", "Nublado", "Sombra"};
     /** Valores CONTROL_AWB_MODE correspondentes. */
     static final int[] WB_MODES = {1, 2, 3, 5, 6, 8};
@@ -56,6 +56,10 @@ final class Settings {
     /** Formato das fotos: 0 = 4:3, 1 = 16:9, 2 = quadrado. */
     int aspect;
     boolean location;
+    /** Efeito escolhido (índice em Effects.ALL), e se a foto sem ele também se guarda. */
+    int fx;
+    boolean keepPlain = true;
+    Effects.Fx effect() { return video || fx <= 0 || fx >= Effects.ALL.length ? null : Effects.ALL[fx]; }
     static final String[] ASPECTS = {"4:3", "16:9", "1:1"};
     /** Lado comprido a dividir pelo curto; 0 = a foto inteira. */
     float ratio() { return aspect == 1 ? 16 / 9f : aspect == 2 ? 1 : 0; }
@@ -124,10 +128,10 @@ final class Settings {
         return m == null ? lens.timeMax : Math.max(lens.timeMin + 1, Math.min(lens.timeMax, 1000000000L / m[2]));
     }
 
-    static final int PHOTO = 0, CLEAN = 1, STACK = 2, PANO = 3, TRAIL = 4, STARS = 5, PORTRAIT = 6;
-    static final String[] MODES = {"Foto", "Limpa", "Pilha", "Pano", "Arrasto", "Estrelas", "Retrato"};
+    static final int PHOTO = 0, CLEAN = 1, STACK = 2, PANO = 3, TRAIL = 4, STARS = 5, PORTRAIT = 6, DOUBLE = 7;
+    static final String[] MODES = {"Foto", "Limpa", "Pilha", "Pano", "Arrasto", "Estrelas", "Retrato", "Dupla"};
     /** Ordem em que aparecem no painel. */
-    static final int[] ORDER = {PHOTO, PORTRAIT, CLEAN, PANO, STACK, TRAIL, STARS};
+    static final int[] ORDER = {PHOTO, PORTRAIT, CLEAN, PANO, STACK, TRAIL, STARS, DOUBLE};
     /** Modos que juntam fotos do sensor, quando a lente as dá. */
     boolean wantsRaw() { return mode == CLEAN || mode == STACK || mode == STARS || mode == PORTRAIT; }
     int mode = PHOTO;
@@ -291,7 +295,7 @@ final class Settings {
 
     String save() {
         Chip c = chips.get(chip);
-        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front + ";" + video + ";" + clip;
+        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front + ";" + video + ";" + clip + ";" + fx;
     }
 
     boolean restore(String data) {
@@ -321,6 +325,7 @@ final class Settings {
             ev = Math.max(lens.evMin, Math.min(lens.evMax, e));
             wb = Math.max(0, Math.min(WB_NAMES.length - 1, w));
             mode = Math.max(0, Math.min(MODES.length - 1, m));
+            fx = v.length > 13 ? Math.max(0, Math.min(Effects.ALL.length - 1, Integer.parseInt(v[13]))) : 0;
             return true;
         } catch (RuntimeException e) { return false; }
     }
@@ -342,6 +347,7 @@ final class Settings {
 
     int steps(int p) {
         if (lens == null) return 1;
+        if (p == FX) return Effects.ALL.length - 1;
         switch (p) {
             case FOCUS: return 100;
             case ZOOM: return 60;
@@ -354,6 +360,7 @@ final class Settings {
 
     boolean enabled(int p) {
         if (lens == null) return false;
+        if (p == FX) return !video;
         if (video && clip == SLOW && (p == FOCUS || p == TIME || p == ISO)) return false;   // a 120 fps manda o automático
         if (p == FOCUS) return lens.minFocus > 0;
         if (p == ZOOM) return lens.zoomMax > lens.zoomMin * 1.01f;
@@ -364,6 +371,7 @@ final class Settings {
 
     float pos(int p) {
         if (lens == null) return 0;
+        if (p == FX) return fx / (float) (Effects.ALL.length - 1);
         switch (p) {
             case FOCUS: return focusAuto ? liveFocusPos : focusPos;
             case ZOOM: return Optics.logPos(zoom, lens.zoomMin, lens.zoomMax);
@@ -382,6 +390,7 @@ final class Settings {
             case ZOOM: zoom = (float) Optics.logValue(pos, lens.zoomMin, lens.zoomMax); break;
             case TIME: goManualExposure(); timeNs = (long) Optics.logValue(Optics.snap(pos, steps(TIME)), lens.timeMin, timeMax()); break;
             case ISO: goManualExposure(); iso = (int) Math.round(Optics.logValue(Optics.snap(pos, steps(ISO)), lens.isoMin, lens.isoMax)); break;
+            case FX: fx = Math.round(pos * (Effects.ALL.length - 1)); break;
             case EV: ev = lens.evMin + Math.round(pos * (lens.evMax - lens.evMin)); break;
             default: wb = Math.round(pos * (WB_NAMES.length - 1));
         }
@@ -400,6 +409,7 @@ final class Settings {
             case FOCUS: return focusAuto;
             case TIME: case ISO: return expAuto;
             case EV: return ev == 0;
+            case FX: return video || fx == 0;
             case WB: return wb == 0;
             default: return chip >= 0 && Math.abs(zoom - chips.get(chip).zoom) < 0.01f;
         }
@@ -416,6 +426,7 @@ final class Settings {
                 if (expAuto) goManualExposure(); else expAuto = true;
                 break;
             case EV: ev = 0; break;
+            case FX: fx = 0; break;
             case WB: wb = 0; break;
             default: if (chip >= 0) zoom = chips.get(chip).zoom;
         }
@@ -423,6 +434,7 @@ final class Settings {
 
     String value(int p) {
         if (lens == null) return "";
+        if (p == FX) return video ? "Só em fotografia" : Effects.ALL[fx].name;
         switch (p) {
             case FOCUS: return Optics.focusLabel(pos(FOCUS), lens.minFocus, lens.focusCalibrated);
             case ZOOM: return Optics.zoomLabel(zoom) + "×";
@@ -439,6 +451,7 @@ final class Settings {
 
     /** Etiqueta da régua numa posição. */
     String labelAt(int p, float pos) {
+        if (p == FX) return Effects.ALL[Math.round(pos * (Effects.ALL.length - 1))].name;
         switch (p) {
             case FOCUS: return Optics.focusLabel(pos, lens.minFocus, lens.focusCalibrated);
             case ZOOM: return Optics.zoomLabel((float) Optics.logValue(pos, lens.zoomMin, lens.zoomMax));

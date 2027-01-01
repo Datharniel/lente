@@ -29,9 +29,12 @@ Pensada para o Pixel 8a, 8 Pro e 9a. Android 10 ou mais recente.
   - **Pilha**: marca o ponto mais próximo e o mais distante, e a app junta até 15 focos numa foto toda nítida, em RAW quando a lente o dá. Com o telemóvel apoiado.
   - **Arrasto**: água de seda e pessoas que desaparecem, à mão e de dia; à noite, rasto das luzes que passam. Carrega, segura firme e carrega para acabar (até 12 segundos).
   - **Estrelas**: com o telemóvel num tripé, junta dois minutos de céu a compensar a rotação da Terra, e deixa o chão parado. Carregar outra vez acaba antes.
+  - **Dupla**: dupla exposição. A primeira foto fica por cima do visor, para acertares a segunda.
+- **Efeito**, no último separador da régua: arrasta para escolher e vê logo no visor. Película, diapositivo, cinema, desbotada, instantânea, P&B, noir, sépia, cianotipia, infravermelho, néon, concerto, VHS, miniatura, espelho, BD, lápis e pulgas. Funciona em todos os modos de fotografia (a rajada e o vídeo ficam de fora). A foto original também se guarda; para ficar só a do efeito, desliga Original no menu.
+- **Pulgas**: pinta de cor viva os pontos pequenos e escuros, e deixa em paz os pelos. Resulta em macro, com luz, em pelo claro, na pele ou num papel branco. Em pelo escuro não há contraste que chegue.
 - **Vídeo**, na câmara de filmar ao lado do obturador: 4K ou 1080p, a 24, 30 ou 60 fps conforme a câmara, com os mesmos controlos manuais, zoom entre lentes a gravar, pausa, estabilização e som. O botão da qualidade abre o painel com **câmara lenta** (120 ou 240 fps), **time-lapse** (5 a 120 vezes mais depressa) e **10 bits** (HDR em HLG), se a câmara os der.
 - **Setas**, à direita do obturador: trocam entre a câmara de trás e a da frente. Nas selfies, o ,8 é o mais aberto que a câmara da frente dá.
-- **Miniatura**, em baixo à esquerda: abre as fotos e os vídeos tirados com a Lente, para passar com o dedo, ampliar, partilhar, apagar ou **editar**: cortar, endireitar, rodar, luz, contraste, sombras, claros, cor e calor. Guarda sempre uma cópia.
+- **Miniatura**, em baixo à esquerda: abre as fotos e os vídeos tirados com a Lente, para passar com o dedo, ampliar, partilhar, apagar ou **editar**: efeitos com a força que quiseres, cortar, endireitar, rodar, luz, contraste, sombras, claros, cor e calor. Uma panorâmica também se enrola num mini planeta. Guarda sempre uma cópia.
 - **Barra de cima**: flash ou luz contínua (nas selfies, o flash é o ecrã), contornos de foco, lupa, memórias (conjuntos guardados com nome) e menu (grelha, nível, histograma, zebras, RAW, temporizador, formato 4:3, 16:9 ou quadrado, localização, atualizações).
 - **Definições rápidas**: há um botão Lente para juntar ao painel do Android.
 - **Atalhos**: prender o ícone da app no ecrã inicial abre logo em Selfie, Macro, Vídeo ou Retrato.
@@ -56,6 +59,10 @@ Com o telemóvel parado e pouca luz, a Limpa passa a **Tripé**: até 12 exposi�
 Com o RAW ligado, guarda também um DNG de 16 bits já junto. Amostra RAW, no menu, prepara depois de uma Limpa uma amostra (recortes RAW e metadados, sem localização) para afinar o motor.
 
 As contas mais pesadas estão em C (`native/lente.c`), com uma versão em Java de reserva que dá a mesma fotografia. A biblioteca confirma o tamanho de tudo o que recebe; `native/fuzz.sh` atira-lhe centenas de milhares de chamadas ao acaso à procura de um acesso fora do sítio.
+
+## Efeitos
+
+Cada efeito é uma receita de cor que vira uma tabela de 32×32×32, mais o que depende do sítio: grão, halos, vinheta, desfoque, traço (`Effects.java`). A fotografia faz-se em tamanho inteiro com essas contas; no visor, um shader faz as mesmas (`Shade.java`), e `tools/visor.py` confirma que os dois dão a mesma imagem. Antes do Android 13 o visor mostra só as cores, aproximadas.
 
 ## Panorâmicas
 

@@ -14,9 +14,15 @@ final class Edit {
     /** Ampliação do corte (1 = o maior possível) e desvio do centro, em frações do que há para andar (-1..1). */
     float zoom = 1, x, y;
 
+    /** Efeito (índice em Effects.ALL) e a força dele, 0..1. */
+    int fx;
+    float force = 1;
+    /** Em vez de um efeito: a panorâmica enrolada num planeta. */
+    static final int PLANET = 1000;
+
     boolean geometry() { return v[STRAIGHTEN] != 0 || turn % 360 != 0 || ratio != 0 || zoom > 1.001f; }
     boolean colour() { for (int i = 1; i < v.length; i++) if (v[i] != 0) return true; return false; }
-    boolean plain() { return !geometry() && !colour(); }
+    boolean plain() { return !geometry() && !colour() && fx == 0; }
 
     /** Corte em píxeis da foto já rodada: {largura, altura, centro x, centro y}, com o meio da foto em (0, 0). */
     float[] frame(float w, float h) {
@@ -53,8 +59,27 @@ final class Edit {
         return o;
     }
 
+    /** Largura e altura a mostrar, para uma foto de pé de w por h. */
+    float[] shape(float w, float h) { float[] f = frame(w, h); return fx == PLANET ? new float[]{1, 1} : f; }
+
+    private static final Effects.Progress QUIET = new Effects.Progress() { @Override public void at(float p) {} };
+
     /** base = rotação que a foto pede (EXIF). Escreve em out, seja qual for o tamanho dele. */
-    void render(final Fusion.Img in, final int base, final Fusion.Img out) throws Exception {
+    void render(Fusion.Img in, int base, Fusion.Img out) throws Exception {
+        if (fx == 0) { adjust(in, base, out); return; }
+        int w = out.w(), h = out.h();
+        if (fx == PLANET) {
+            boolean side = base % 180 != 0;
+            float[] f = frame(side ? in.h() : in.w(), side ? in.w() : in.h());
+            float k = Math.min(1, Math.max(h * 0.55f, 200) / f[1]);
+            w = Math.max(16, Math.round(f[0] * k)); h = Math.max(16, Math.round(f[1] * k));
+        }
+        Pixels mid = new Pixels(w, h);
+        adjust(in, base, mid);
+        if (fx == PLANET) Effects.planet(mid, out, QUIET); else Effects.apply(mid, out, Effects.ALL[fx], force, 0, QUIET);
+    }
+
+    private void adjust(final Fusion.Img in, final int base, final Fusion.Img out) throws Exception {
         final int w = in.w(), h = in.h(), ow = out.w(), oh = out.h(), full = ((base + turn) % 360 + 360) % 360;
         final boolean side = base % 180 != 0;
         final float[] f = frame(side ? h : w, side ? w : h);
@@ -125,7 +150,7 @@ final class Edit {
     Edit copy() {
         Edit e = new Edit();
         System.arraycopy(v, 0, e.v, 0, v.length);
-        e.turn = turn; e.ratio = ratio; e.zoom = zoom; e.x = x; e.y = y;
+        e.turn = turn; e.ratio = ratio; e.zoom = zoom; e.x = x; e.y = y; e.fx = fx; e.force = force;
         return e;
     }
 
@@ -133,6 +158,7 @@ final class Edit {
     int[] size(int w, int h, int base) {
         boolean side = base % 180 != 0;
         float[] f = frame(side ? h : w, side ? w : h);
+        if (fx == PLANET) { int n = Math.max(64, Math.min(3000, Math.round(f[1] * 1.8f))); return new int[]{n, n}; }
         return new int[]{Math.max(8, Math.round(f[0])), Math.max(8, Math.round(f[1]))};
     }
 }

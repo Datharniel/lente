@@ -121,11 +121,28 @@ final class Saver {
 
     private static Rect centre(int w, int h, float k, float ratio) { int[] r = Edit.centre(w, h, k, ratio); return new Rect(r[0], r[1], r[2], r[3]); }
 
+    /** Um efeito a juntar na gravação. Com keep, a foto sem ele também fica. */
+    static final class Extra {
+        final Effects.Fx fx; final boolean keep;
+        Bitmap thumb;
+        String error;
+        Extra(Effects.Fx fx, boolean keep) { this.fx = fx; this.keep = keep; }
+    }
+
+    /** Aplica o efeito a uma foto normal já tirada. A original não é com este método. */
+    static Uri effect(Context c, byte[] data, float crop, float ratio, String name, Extra x) throws IOException {
+        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (b == null) throw new IOException("foto ilegível");
+        Uri u = merged(c, b, data, crop, ratio, name, 0, null, x);
+        if (x.error != null) throw new IOException(x.error);
+        return u;
+    }
+
     /** Resultado de várias fotos, com os dados EXIF de uma delas. */
-    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name) throws IOException { return merged(c, b, original, crop, ratio, name, 0, null); }
+    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name, Extra x) throws IOException { return merged(c, b, original, crop, ratio, name, 0, null, x); }
 
     /** orientation: rotação EXIF a escrever, ou 0 para manter a do original. glow: mapa para Ultra HDR, ou null. */
-    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name, int orientation, Develop.Glow glow) throws IOException {
+    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name, int orientation, Develop.Glow glow, Extra x) throws IOException {
         int w = b.getWidth(), h = b.getHeight();
         Rect r = centre(w, h, crop, ratio);
         if (r.width() < w || r.height() < h) {
@@ -133,11 +150,27 @@ final class Saver {
             b.recycle();
             b = k;
         }
+        Bitmap art = null;
+        if (x != null && x.fx != null) try {
+            int turn = orientation > 0 ? orientation == 6 ? 90 : orientation == 3 ? 180 : orientation == 8 ? 270 : 0 : degrees(original);
+            art = Bitmap.createBitmap(b.getWidth(), b.getHeight(), Bitmap.Config.ARGB_8888);
+            Effects.apply(new BitmapImg(b), new BitmapImg(art), x.fx, 1, turn, new Effects.Progress() { @Override public void at(float p) {} });
+            boolean wide = art.getWidth() >= art.getHeight();
+            x.thumb = turn(Bitmap.createScaledBitmap(art, wide ? 256 : 192, wide ? 192 : 256, true), turn);
+        } catch (Throwable t) { x.error = "efeito: " + t; art = null; }
+        if (art != null && !x.keep) {
+            b.recycle();
+            return write(c, name + "_EFEITO.jpg", "image/jpeg", encode(c, art, original, orientation), null, null, null, 0);
+        }
         byte[] photo = encode(c, b, original, orientation);
         if (glow != null && glow.map != null) try {
             photo = GainMap.attach(photo, map(glow, r, w / (float) glow.w), glow.max);
         } catch (Exception e) { /* fica a fotografia normal */ }
-        return write(c, name + ".jpg", "image/jpeg", photo, null, null, null, 0);
+        Uri plain = write(c, name + ".jpg", "image/jpeg", photo, null, null, null, 0);
+        if (art == null) return plain;
+        photo = null;
+        try { return write(c, name + "_EFEITO.jpg", "image/jpeg", encode(c, art, original, orientation), null, null, null, 0); }
+        catch (IOException e) { x.error = "efeito: " + e; x.thumb = null; return plain; }
     }
 
     /** A parte do mapa que corresponde ao recorte da fotografia, em JPEG. */
@@ -165,6 +198,19 @@ final class Saver {
     static void clean(Context c) {
         File[] all = c.getCacheDir().listFiles();
         if (all != null) for (File f : all) { String n = f.getName(); for (String s : new String[]{"raw", "pano", "foto_", "arrasto", "pilha", "video", "meio_"}) if (n.startsWith(s)) { f.delete(); break; } }
+    }
+
+    /** A foto de pé e recortada; com w e h, à medida deles, a tapar tudo e com o meio no meio. */
+    static Bitmap upright(byte[] data, float crop, int w, int h) throws IOException {
+        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length);
+        if (b == null) throw new IOException("foto ilegível");
+        Rect r = centre(b.getWidth(), b.getHeight(), crop, 0);
+        if (r.width() < b.getWidth()) b = Bitmap.createBitmap(b, r.left, r.top, r.width(), r.height());
+        b = turn(b, degrees(data));
+        if (w <= 0 || b.getWidth() == w && b.getHeight() == h) return b;
+        float k = Math.max(w / (float) b.getWidth(), h / (float) b.getHeight());
+        b = Bitmap.createScaledBitmap(b, Math.max(w, Math.round(b.getWidth() * k)), Math.max(h, Math.round(b.getHeight() * k)), true);
+        return Bitmap.createBitmap(b, (b.getWidth() - w) / 2, (b.getHeight() - h) / 2, w, h);
     }
 
     /** Graus a rodar para a direita para uma foto destas ficar de pé. */

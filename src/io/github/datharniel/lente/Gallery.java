@@ -103,6 +103,14 @@ final class Gallery {
         } finally { if (d != null) d.recycle(); close(in); }
     }
 
+    /** Miniatura de uma foto acabada de gravar. */
+    static Bitmap small(Context c, Uri u) throws IOException {
+        InputStream in = c.getContentResolver().openInputStream(u);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(1 << 22);
+        try { byte[] b = new byte[1 << 16]; int n; while ((n = in.read(b)) > 0) o.write(b, 0, n); } finally { close(in); }
+        return Saver.thumb(o.toByteArray());
+    }
+
     /** Uma cópia com os ajustes, ao lado da original. */
     static Uri edited(Context c, Item i, Edit e) throws Exception {
         ContentResolver r = c.getContentResolver();
@@ -125,7 +133,7 @@ final class Gallery {
         e.render(new BitmapImg(b), turn, new BitmapImg(out));
         b.recycle();
         String name = i.name.replaceFirst("\\.[^.]*$", "").replaceFirst("_EDITADA$", "");
-        return Saver.merged(c, out, data, 1, 0, name + "_EDITADA", 1, null);
+        return Saver.merged(c, out, data, 1, 0, name + "_EDITADA", 1, null, null);
     }
 
     /** O RAW guardado ao lado desta foto, ou null. */

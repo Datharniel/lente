@@ -123,7 +123,7 @@ final class PanoShoot implements SensorEventListener {
     static final class Done { Uri uri; Bitmap thumb; int frames, degrees; boolean whole; }
 
     /** Junta e grava. Fora da thread principal. */
-    Done join(Context app, final BitmapImg.Progress progress, StringBuilder log) throws Exception {
+    Done join(Context app, final BitmapImg.Progress progress, StringBuilder log, Saver.Extra fx) throws Exception {
         for (int i = shots.size() - 1; i >= 0; i--) if (shots.get(i).file.length() == 0) shots.remove(i).file.delete();
         Done d = new Done();
         d.frames = shots.size();
@@ -151,7 +151,8 @@ final class PanoShoot implements SensorEventListener {
             o.px = null;
             d.degrees = (int) Math.round(o.degrees);
             d.thumb = Saver.turn(Bitmap.createScaledBitmap(b, Math.max(1, o.w * 192 / o.h), 192, true), o.vertical ? 90 : 0);
-            d.uri = Saver.merged(app, b, Saver.read(shots.get(0).file), 1, 0, info.name + "_PANO", o.vertical ? 6 : 1, null);
+            d.uri = Saver.merged(app, b, Saver.read(shots.get(0).file), 1, 0, info.name + "_PANO", o.vertical ? 6 : 1, null, fx);
+            if (fx != null && fx.thumb != null) d.thumb = fx.thumb;
             d.whole = true;
             return d;
         } catch (Throwable e) {

@@ -85,6 +85,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         s.tenBit = p.getBoolean("tenBit", false);
         s.aspect = Math.max(0, Math.min(2, p.getInt("aspect", 0)));
         s.location = p.getBoolean("location", false);
+        s.keepPlain = p.getBoolean("keepPlain", true);
         savedFlash = s.light;
         for (int i = 0; i < Settings.MAX_MEMORIES && p.contains("mem" + i); i++)
             s.memories.add(new String[]{p.getString("memName" + i, "?"), p.getString("mem" + i, "")});
@@ -133,7 +134,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 diff = Math.min(diff, 360 - diff);
                 if (diff < 60) return;   // histerese, para não saltar a meio
                 int r = Math.round(o / 90f) * 90 % 360;
-                if (r != cam.deviceRotation) { cam.deviceRotation = r; hud.setDeviceRotation(r); turnViewer(); }
+                if (r != cam.deviceRotation) { cam.deviceRotation = r; hud.setDeviceRotation(r); turnViewer(); showEffect(); }
             }
         };
     }
@@ -146,7 +147,24 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             p.width = w; p.height = h; p.topMargin = t; p.leftMargin = l;
             texture.setLayoutParams(p);
         }
+        main.post(new Runnable() { @Override public void run() { showEffect(); } });
     }
+
+    private final LiveFx live = new LiveFx();
+
+    /** Põe (ou tira) o efeito no visor, na parte que fica na fotografia. */
+    private void showEffect() {
+        if (texture.getWidth() < 10 || hud.view.width() <= 0) return;
+        android.graphics.RectF f = new android.graphics.RectF();
+        hud.frame(f);
+        String before = live.error;
+        live.set(texture, s.effect(), Shade.area(texture.getWidth(), texture.getHeight(), f.left - hud.view.left, f.top - hud.view.top, f.right - hud.view.left, f.bottom - hud.view.top, s.appCrop()),
+                cam.deviceRotation / 90 % 4, s.frontLens(), (android.os.SystemClock.uptimeMillis() / 60) % 97);
+        if (live.error != null && before == null) cam.log.append(live.error).append('\n');
+    }
+
+    /** O efeito a aplicar às fotos tiradas agora, ou null. */
+    private Saver.Extra extra() { return s.effect() == null ? null : new Saver.Extra(s.effect(), s.keepPlain); }
 
     @Override protected void onResume() {
         super.onResume();
@@ -183,7 +201,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         e.putBoolean("flash", (s.video ? savedFlash : s.light) == Settings.LIGHT_FLASH)
                 .putBoolean("stabilize", s.stabilize).putBoolean("sound", s.sound).putInt("videoHeight", s.videoHeight).putInt("fps", s.fps)
-                .putInt("fastHeight", s.fastHeight).putInt("fastFps", s.fastFps).putInt("speed", s.speed).putBoolean("tenBit", s.tenBit).putInt("aspect", s.aspect).putBoolean("location", s.location)
+                .putInt("fastHeight", s.fastHeight).putInt("fastFps", s.fastFps).putInt("speed", s.speed).putBoolean("tenBit", s.tenBit).putInt("aspect", s.aspect).putBoolean("location", s.location).putBoolean("keepPlain", s.keepPlain)
                 .putBoolean("grid", s.grid).putBoolean("raw", s.raw).putBoolean("level", s.level)
                 .putBoolean("histogram", s.histogram).putBoolean("zebra", s.zebra)
                 .putBoolean("peaking", s.isMacro() ? peakingBeforeMacro : s.peaking).apply();
@@ -365,7 +383,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         cam.log.append(log);
         if (r.raw != null) lastRaw = r.raw;
         if (r.uri != null) { last = r.uri; hud.thumb = r.thumb; }
-        hud.showToast(r.uri == null ? "Não consegui gravar a foto" : r.say);
+        if (r.say != null || r.uri == null) hud.showToast(r.say != null ? r.say : "Não consegui gravar a foto");
         if (r.trouble != null) report(r.trouble);
         showJobs();
     }
@@ -449,6 +467,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         float k = s.appCrop() * (s.loupe ? Settings.LOUPE : 1);
         texture.setScaleX(k);
         texture.setScaleY(k);
+        showEffect();
     }
 
     private Bitmap small;
@@ -496,7 +515,12 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud.invalidate();
     }
 
-    @Override public void onSettings() { cam.cancelFocus(); cam.update(); scaleView(); hud.invalidate(); }
+    private int fxBefore;
+    @Override public void onSettings() {
+        cam.cancelFocus(); cam.update(); scaleView(); hud.invalidate();
+        if (s.fx != fxBefore && s.effect() != null && s.effect().spots) hud.showToast("Em macro e com luz: marca pontos escuros em pelo claro, pele ou papel branco");
+        fxBefore = s.fx;
+    }
 
     @Override public void onToggle(int which) {
         if (hud.busy) return;
@@ -519,7 +543,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             case Hud.T_ASPECT:
                 s.aspect = (s.aspect + 1) % Settings.ASPECTS.length;
                 hud.showToast(s.aspect == 0 ? "Foto inteira, 4:3" : "Formato " + Settings.ASPECTS[s.aspect] + ": corta a foto ao gravar");
+                showEffect();
                 break;
+            case Hud.T_KEEP: s.keepPlain = !s.keepPlain; hud.showToast(s.keepPlain ? "Com um efeito, guarda também a foto original" : "Com um efeito, guarda só a foto com ele"); break;
             case Hud.T_LOCATION:
                 if (s.location) { s.location = false; hud.showToast("As fotos ficam sem sítio"); }
                 else if (placeAllowed()) { s.location = true; hud.showToast("As fotos passam a guardar o sítio"); }
@@ -583,7 +609,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
 
     private static final String[] HINTS = {"Foto normal. Prende o botão para rajada", "Junta várias RAW. Num tripé, faz exposições longas",
             "Foca o ponto mais próximo e marca o início", "Carrega, roda devagar e carrega para acabar", "Carrega, segura firme e carrega para acabar",
-            "Num tripé, apontado ao céu: demora dois minutos", "Desfoca o fundo atrás de pessoas"};
+            "Num tripé, apontado ao céu: demora dois minutos", "Desfoca o fundo atrás de pessoas",
+            "Tira a primeira. Ela fica por cima do visor, para acertares a segunda"};
 
     @Override public void onMode(int m) {
         if (hud.busy || cam.isRecording()) return;
@@ -591,6 +618,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         String no = s.modeProblem(m);
         if (no != null) { hud.showToast(no); return; }
         stopCountdown();
+        if (m != s.mode) forgetFirst();
         s.mode = m;
         if (cam.modeChanged()) hud.switching(true);
         listenLevel();
@@ -777,6 +805,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     }
 
     private void take() {
+        if (s.mode == Settings.PHOTO && s.effect() != null && jobs >= 6) { hud.showToast("Espera um momento: ainda estou a pôr o efeito nas anteriores"); return; }
         if (s.mode != Settings.PHOTO) {
             String no = s.modeProblem(s.mode);
             if (no != null) { hud.showToast(no); return; }
@@ -801,7 +830,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             if (!cam.canMergeRaw(30)) hud.showToast(cam.canMergeRaw(0) ? "Liberta espaço: as Estrelas precisam de cerca de 1,2 GB" : "A câmara não deu RAW agora, tenta outra vez");
             return;
         }
-        if (s.mode != Settings.PHOTO) {
+        if (s.mode != Settings.PHOTO && s.mode != Settings.DOUBLE) {
             boolean stack = s.mode == Settings.STACK;
             boolean started = cam.rawSequence(stack ? Cam.RAW_STACK : Cam.RAW_MERGE, brightSpots() ? 0.25 : 0.5, !stack && tripodNow());
             if (started) lastRaw = null;
@@ -823,6 +852,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         bestSharpness = -1;
         bestFrame = 0;
         hud.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        if (s.effect() != null) hud.showToast("Em rajada as fotos ficam sem efeito");
     }
 
     @Override public void onFrame(int type, final int i, int total, final byte[] data, final float crop, final String name) {
@@ -881,6 +911,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         final float ratio = s.ratio();
         final boolean lights = reelLights, portrait = s.mode == Settings.PORTRAIT;
         final byte[] first = frames.get(0);
+        final Saver.Extra fx = extra();
         queue(first, crop, ratio, name, new Job() { @Override public void run(Context app, final BitmapImg.Progress p, StringBuilder log, Result r) throws Throwable {
             try {
                 r.thumb = Saver.thumb(first);
@@ -890,7 +921,8 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                     long t0 = System.nanoTime();
                     BitmapImg out = (BitmapImg) Trail.run(BitmapImg.files(good, p), lights);
                     r.thumb = Saver.turn(Bitmap.createScaledBitmap(out.b, out.w() >= out.h() ? 256 : 192, out.w() >= out.h() ? 192 : 256, true), Saver.degrees(first));
-                    r.uri = Saver.merged(app, out.b, first, crop, ratio, name + "_ARRASTO");
+                    r.uri = Saver.merged(app, out.b, first, crop, ratio, name + "_ARRASTO", fx);
+                    if (fx != null && fx.thumb != null) r.thumb = fx.thumb;
                     r.say = good.size() + " fotos numa só" + (lights ? ", com o rasto das luzes" : "");
                     log.append("arrasto: ").append(good.size()).append(" fotos, ").append((System.nanoTime() - t0) / 1000000000L).append(" s\n");
                     return;
@@ -902,11 +934,12 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 Uri second = null;
                 if (portrait) try {
                     RawJob.Done d = new RawJob.Done();
-                    second = RawJob.portrait(app, out.b, Saver.degrees(first), first, crop, ratio, name, 0, new BitmapImg.Progress() { @Override public void at(float v) { p.at(0.7f + 0.3f * v); } }, d);
+                    second = RawJob.portrait(app, out.b, Saver.degrees(first), first, crop, ratio, name, 0, new BitmapImg.Progress() { @Override public void at(float v) { p.at(0.7f + 0.3f * v); } }, d, fx);
                     if (second != null) r.thumb = d.thumb;
                     r.say = second == null ? "Não encontrei ninguém: fica a foto sem desfoque" : "Retrato guardado, com e sem desfoque";
                 } catch (Throwable e) { log.append("retrato: ").append(RawJob.explain(e)); r.say = "O desfoque falhou: fica a foto normal"; }
-                r.uri = Saver.merged(app, out.b, first, crop, ratio, name + (type == Cam.MERGE ? "_LIMPA" : "_PILHA"));
+                r.uri = Saver.merged(app, out.b, first, crop, ratio, name + (type == Cam.MERGE ? "_LIMPA" : "_PILHA"), second == null ? fx : null);
+                if (second == null && fx != null && fx.thumb != null) r.thumb = fx.thumb;
                 if (second != null) r.uri = second;
             } finally { if (files != null) for (java.io.File f : files) f.delete(); }
         } });
@@ -932,7 +965,7 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         hud.shotProgress = -1;
         if (b.jpeg == null && b.count() == 0) { b.close(); hud.showToast("Não consegui tirar as fotos"); return; }
         final RawJob.Want want = new RawJob.Want();
-        want.dng = s.raw; want.ratio = s.ratio(); want.portrait = s.mode == Settings.PORTRAIT;
+        want.dng = s.raw; want.ratio = s.ratio(); want.portrait = s.mode == Settings.PORTRAIT; want.extra = extra();
         queue(b.jpeg, b.crop, want.ratio, b.name, new Job() { @Override public void run(Context app, BitmapImg.Progress p, StringBuilder log, Result r) throws Throwable {
             try {
                 RawJob.Done d = RawJob.run(app, b, want, p, log);
@@ -1248,7 +1281,9 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     @Override public void onBackPressed() {
         if (editor.getVisibility() == View.VISIBLE) { if (!editor.saving) closeEditor(); return; }
         if (viewing) { closeAlbum(); return; }
-        if (hud.sheet != Hud.NONE) { hud.sheet = Hud.NONE; hud.invalidate(); } else super.onBackPressed();
+        if (hud.sheet != Hud.NONE) { hud.sheet = Hud.NONE; hud.invalidate(); }
+        else if (first != null) { forgetFirst(); hud.showToast("Esqueci a primeira foto"); }
+        else super.onBackPressed();
     }
 
     // ---- panorâmicas ----
@@ -1285,9 +1320,10 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
             hud.showToast("Roda um bocado antes de acabares");
             return;
         }
+        final Saver.Extra fx = extra();
         queue(null, 1, 0, "panorâmica", new Job() { @Override public void run(Context app, BitmapImg.Progress progress, StringBuilder log, Result r) throws Throwable {
             r.trouble = "A panorâmica falhou";
-            PanoShoot.Done d = p.join(app, progress, log);
+            PanoShoot.Done d = p.join(app, progress, log, fx);
             r.uri = d.uri; r.thumb = d.thumb;
             r.say = d.whole ? "Panorâmica de " + d.degrees + "°, " + d.frames + " fotos" : "Não consegui juntar, gravei as " + d.frames + " fotos";
             if (d.whole) r.trouble = null;
@@ -1489,6 +1525,26 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
         @Override public void onTick() { MainActivity.this.onTick(); }
         @Override public void onCancelEdit() { closeEditor(); }
 
+        @Override public void onThumbs() {
+            final Viewer.Page g = editBase;
+            if (g == null) return;
+            final boolean wide = editor.wide();
+            loader.execute(new Runnable() { @Override public void run() {
+                final Bitmap[] o = new Bitmap[Effects.ALL.length + (wide ? 1 : 0)];
+                try {
+                    int w = g.base.getWidth(), h = g.base.getHeight(), n = Math.min(w, h), side = 150;
+                    Bitmap cut = Bitmap.createBitmap(g.base, (w - n) / 2, (h - n) / 2, n, n), small = Bitmap.createScaledBitmap(cut, side, side, true);
+                    for (int i = 0; i < o.length; i++) {
+                        Bitmap b = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+                        if (i == Effects.ALL.length) { Edit e = new Edit(); e.fx = Edit.PLANET; e.render(new BitmapImg(g.base), 0, new BitmapImg(b)); }
+                        else Effects.apply(new BitmapImg(small), new BitmapImg(b), Effects.ALL[i], 1, 0, new Effects.Progress() { @Override public void at(float p) {} });
+                        o[i] = b;
+                    }
+                } catch (Throwable e) { logLater("miniaturas: " + e); }
+                main.post(new Runnable() { @Override public void run() { if (editBase == g) { editor.thumbs = o; editor.invalidate(); } } });
+            } });
+        }
+
         /** Desenha uma de cada vez; se entretanto houver mudanças, só a última conta. */
         @Override public void onPreview(int w, int h) {
             drawW = w; drawH = h;
@@ -1553,13 +1609,20 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
     // ---- câmara ----
 
     @Override public void onReady() { hud.message = null; hud.busy = false; scaleView(); hud.switching(false); }
-    @Override public void onLive() { hud.invalidate(); }
+    @Override public void onLive() { hud.invalidate(); Effects.Fx f = s.effect(); if (f != null && f.alive()) showEffect(); }
     @Override public void onFocusDone(boolean ok) { hud.reticle(ok ? 1 : 2); if (ok) onTick(); }
     @Override public void onCaptureEnd() { endLong(); screenFlash(false); hud.busy = rawSaving; hud.invalidate(); }
     @Override public void onError(String m) { endPano(); endLong(); screenFlash(false); hud.busy = false; hud.switching(false); hud.message = null; hud.showToast(m); }
 
     @Override public void onJpeg(final byte[] data, final float crop, final String name) {
         final float ratio = s.ratio();
+        if (s.mode == Settings.DOUBLE) { both(data, crop, name); return; }
+        final Saver.Extra fx = extra();
+        if (fx != null) queue(fx.keep ? null : data, crop, ratio, name, new Job() { @Override public void run(Context app, BitmapImg.Progress p, StringBuilder log, Result r) {
+            try { r.uri = Saver.effect(app, data, crop, ratio, name, new Saver.Extra(fx.fx, false)); r.thumb = Gallery.small(app, r.uri); }
+            catch (Throwable e) { log.append("efeito: ").append(RawJob.explain(e)); r.say = "O efeito falhou, fica a foto normal"; }
+        } });
+        if (fx != null && !fx.keep) return;
         saver.execute(new Runnable() { @Override public void run() {
             try {
                 final Uri u = Saver.jpeg(getApplicationContext(), data, crop, ratio, name);
@@ -1567,6 +1630,62 @@ public final class MainActivity extends Activity implements Hud.Host, Cam.Listen
                 main.post(new Runnable() { @Override public void run() { last = u; hud.thumb = t; hud.invalidate(); } });
             } catch (final Throwable e) { failed(e); }
         } });
+    }
+
+    // ---- dupla exposição ----
+
+    /** A primeira foto, à espera da segunda. */
+    private byte[] first;
+    private float firstCrop;
+
+    private void forgetFirst() { first = null; hud.ghost = null; hud.invalidate(); }
+
+    private void both(final byte[] data, final float crop, final String name) {
+        final boolean keep = s.keepPlain;
+        final float ratio = s.ratio();
+        if (keep) saver.execute(new Runnable() { @Override public void run() { try { Saver.jpeg(getApplicationContext(), data, crop, ratio, name); } catch (Throwable e) { failed(e); } } });
+        if (first == null) {
+            first = data;
+            firstCrop = crop;
+            try { hud.ghost = ghost(data, crop); } catch (Throwable e) { logLater("dupla: " + e); }
+            hud.showToast("Agora a segunda. Voltar atrás esquece a primeira");
+            hud.invalidate();
+            return;
+        }
+        final byte[] one = first;
+        final float oneCrop = firstCrop;
+        final Saver.Extra fx = extra();
+        forgetFirst();
+        queue(keep ? null : data, crop, ratio, name, new Job() { @Override public void run(Context app, BitmapImg.Progress p, StringBuilder log, Result r) throws Throwable {
+            r.trouble = "A dupla exposição falhou";
+            Bitmap a = Saver.upright(one, oneCrop, 0, 0), b = Saver.upright(data, crop, a.getWidth(), a.getHeight());
+            p.at(0.4f);
+            Bitmap o = Bitmap.createBitmap(a.getWidth(), a.getHeight(), Bitmap.Config.ARGB_8888);
+            Effects.both(new BitmapImg(a), new BitmapImg(b), new BitmapImg(o));
+            a.recycle(); b.recycle();
+            p.at(0.6f);
+            boolean wide = o.getWidth() >= o.getHeight();
+            r.thumb = Bitmap.createScaledBitmap(o, wide ? 256 : 192, wide ? 192 : 256, true);
+            r.uri = Saver.merged(app, o, data, 1, ratio, name + "_DUPLA", 1, null, fx);
+            if (fx != null && fx.thumb != null) r.thumb = fx.thumb;
+            r.say = "Dupla exposição guardada";
+            r.trouble = null;
+        } });
+    }
+
+    /** A foto como se via no visor, em pequeno. */
+    private Bitmap ghost(byte[] data, float crop) {
+        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+        o.inSampleSize = 4;
+        Bitmap b = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        int turn = Saver.degrees(data) + (s.frontLens() ? cam.deviceRotation : -cam.deviceRotation);
+        b = Saver.turn(b, (turn % 360 + 360) % 360);
+        if (!s.frontLens()) return b;
+        int w = b.getWidth(), h = b.getHeight();   // à frente o visor é um espelho
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w / 2; x++) { int i = y * w + x, j = y * w + w - 1 - x, t = px[i]; px[i] = px[j]; px[j] = t; }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
     }
 
     @Override public void onRaw(final Image raw, final CameraCharacteristics c, final CaptureResult r, final int o, final String name) {

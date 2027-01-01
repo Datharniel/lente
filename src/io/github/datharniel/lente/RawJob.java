@@ -28,7 +28,7 @@ final class RawJob {
     static final class Done { Uri uri; Bitmap thumb; int frames; String say; }
 
     /** O que se quer de um conjunto de fotos. */
-    static final class Want { boolean dng, portrait; float ratio; }
+    static final class Want { boolean dng, portrait; float ratio; Saver.Extra extra; }
 
     /** A rede que reconhece pessoas; lê-se uma vez. Só se usa na fila de trabalhos. */
     private static Net net;
@@ -41,14 +41,16 @@ final class RawJob {
     }
 
     /** Desfoca o fundo e grava ao lado da foto normal; null se não houver ninguém. Não mexe em b. */
-    static Uri portrait(Context c, Bitmap b, int turn, byte[] original, float crop, float ratio, String name, int exif, final BitmapImg.Progress p, Done d) throws Exception {
+    static Uri portrait(Context c, Bitmap b, int turn, byte[] original, float crop, float ratio, String name, int exif, final BitmapImg.Progress p, Done d, Saver.Extra x) throws Exception {
         BitmapImg out = new BitmapImg(Bitmap.createBitmap(b.getWidth(), b.getHeight(), Bitmap.Config.ARGB_8888));
         boolean found = false;
         try {
             found = Portrait.run(new BitmapImg(b), out, turn, net(c), 1, new Portrait.Progress() { @Override public void at(float v) { p.at(v); } });
             if (!found) return null;
             d.thumb = Saver.turn(Bitmap.createScaledBitmap(out.b, b.getWidth() >= b.getHeight() ? 256 : 192, b.getWidth() >= b.getHeight() ? 192 : 256, true), turn);
-            return Saver.merged(c, out.b, original, crop, ratio, name + "_RETRATO", exif, null);
+            Uri u = Saver.merged(c, out.b, original, crop, ratio, name + "_RETRATO", exif, null, x);
+            if (x != null && x.thumb != null) d.thumb = x.thumb;
+            return u;
         } finally { if (!found) out.b.recycle(); }
     }
 
@@ -81,13 +83,19 @@ final class RawJob {
         d.thumb = Saver.turn(Bitmap.createScaledBitmap(out.b, 256, 192, true), b.orientation);
         Uri second = null;
         if (want.portrait) try {
-            second = portrait(c, out.b, b.orientation, b.jpeg, 1, want.ratio, b.name, exif, part(progress, 0.7f, 1), d);
+            second = portrait(c, out.b, b.orientation, b.jpeg, 1, want.ratio, b.name, exif, part(progress, 0.7f, 1), d, want.extra);
             d.say = second == null ? "Não encontrei ninguém: fica a foto sem desfoque" : "Retrato guardado, com e sem desfoque";
         } catch (Throwable e) { log.append("retrato: ").append(explain(e)); d.say = "O desfoque falhou: fica a foto normal"; }
-        d.uri = Saver.merged(c, out.b, b.jpeg, 1, want.ratio, b.name + "_LIMPA", exif, look.glow);
-        if (second != null) d.uri = second;
+        d.uri = Saver.merged(c, out.b, b.jpeg, 1, want.ratio, b.name + "_LIMPA", exif, look.glow, second == null ? want.extra : null);   // com desfoque, o efeito vai no retrato
+        if (second != null) d.uri = second; else art(d, want, log);
         log.append(String.format(Locale.ROOT, "raw: %d de %d fotos, juntar %.1f s, resto %.1f s, motor em C %b, HDR %b%n", d.frames, frames.size(), (t1 - t0) / 1e9, (System.nanoTime() - t1) / 1e9, Native.ON, look.glow.map != null));
         return d;
+    }
+
+    private static void art(Done d, Want w, StringBuilder log) {
+        if (w.extra == null) return;
+        if (w.extra.thumb != null) d.thumb = w.extra.thumb;
+        if (w.extra.error != null) log.append(w.extra.error).append('\n');
     }
 
     private static int exif(RawBurst b) { return b.orientation == 90 ? 6 : b.orientation == 180 ? 3 : b.orientation == 270 ? 8 : 1; }
@@ -140,7 +148,8 @@ final class RawJob {
             d.frames = frames.size();
             d.say = steps.size() + " focos juntos numa, de " + d.frames + " fotos RAW";
             d.thumb = Saver.turn(Bitmap.createScaledBitmap(all.b, 256, 192, true), b.orientation);
-            d.uri = Saver.merged(c, all.b, b.jpeg, 1, want.ratio, b.name + "_PILHA", exif(b), null);
+            d.uri = Saver.merged(c, all.b, b.jpeg, 1, want.ratio, b.name + "_PILHA", exif(b), null, want.extra);
+            art(d, want, log);
             log.append(String.format(Locale.ROOT, "pilha raw: %d focos, %d fotos, %.1f s%n", steps.size(), d.frames, (System.nanoTime() - t0) / 1e9));
             return d;
         } finally { for (java.io.File f : steps) f.delete(); }
@@ -167,7 +176,8 @@ final class RawJob {
         int seconds = (int) Math.round(frames.size() * b.group * b.exposure);
         d.say = sky.omega != null ? sky.stars + " estrelas seguidas, " + seconds + " s de luz" : "Não vi estrelas que chegassem: juntei " + seconds + " s com tudo parado";
         d.thumb = Saver.turn(Bitmap.createScaledBitmap(out.b, 256, 192, true), b.orientation);
-        d.uri = Saver.merged(c, out.b, b.jpeg, 1, want.ratio, b.name + "_ESTRELAS", exif(b), null);
+        d.uri = Saver.merged(c, out.b, b.jpeg, 1, want.ratio, b.name + "_ESTRELAS", exif(b), null, want.extra);
+        art(d, want, log);
         log.append(String.format(Locale.ROOT, "estrelas: %d fotos de %d x %.1f s, %d estrelas, rotação %s da Terra, erro %.2f px, %.1f s%n", frames.size(), b.group, b.exposure, sky.stars,
                 sky.omega == null ? "-" : String.format(Locale.ROOT, "%.2f", Math.sqrt(sky.omega[0] * sky.omega[0] + sky.omega[1] * sky.omega[1] + sky.omega[2] * sky.omega[2]) / Stars.TURN), sky.error, (System.nanoTime() - t0) / 1e9));
         return d;
