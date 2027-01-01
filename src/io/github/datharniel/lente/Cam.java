@@ -38,8 +38,9 @@ final class Cam {
         void onCaptureEnd();
         /** Foto i de uma sequência acabada de chegar. */
         void onFrame(int type, int i, int total, byte[] data, float crop, String name);
-        /** Exposição escolhida para uma sequência RAW: {tempo, ISO, fotos}. */
-        void onPlanned(long[] plan, boolean steady);
+        /** Exposição escolhida para uma sequência RAW: {tempo, ISO, fotos} e, nas Estrelas, a duração em ms. */
+        void onPlanned(int type, long[] plan, boolean steady);
+        void onNotice(String message);
         void onRawBurst(RawBurst burst);
         /** Uma foto da panorâmica e o meio da exposição, no relógio dos sensores. */
         void onPano(byte[] data, long time);
@@ -160,7 +161,7 @@ final class Cam {
         videoModes(logical, m);
         for (Lens l : all) {
             l.cameraId = cameraId; l.flash = flash;
-            if (l != m) l.videoModes.addAll(m.videoModes);
+            if (l != m) { l.videoModes.addAll(m.videoModes); l.tenBit = m.tenBit; }
             if (l == m) l.forVideo(z == null ? 1 : z.getLower(), z == null ? 1 : Math.min(20, z.getUpper())); else l.forVideo(l.ratio, l.ratio);
         }
         java.util.Collections.sort(all, new java.util.Comparator<Lens>() {
@@ -210,7 +211,16 @@ final class Cam {
                 if (min <= 1.02e9 / fps && fpsRange(c, fps) != null) l.videoModes.add(new int[]{want[0], want[1], fps});
             break;
         }
-        note("vídeo: " + l.videoModes.size() + " modos");
+        if (has(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES), CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) try {
+            for (int fps : new int[]{120, 240}) for (int[] want : new int[][]{{1920, 1080}, {1280, 720}}) {
+                boolean ok = false;
+                for (Size z : map.getHighSpeedVideoSizes()) if (z.getWidth() == want[0] && z.getHeight() == want[1])
+                    for (Range<Integer> r : map.getHighSpeedVideoFpsRangesFor(z)) if (r.getLower() == fps && r.getUpper() == fps) ok = true;
+                if (ok) { l.fastModes.add(new int[]{want[0], want[1], fps}); break; }
+            }
+        } catch (Exception e) { note("câmara lenta: " + e); }
+        l.tenBit = Api.tenBit(c);
+        note("vídeo: " + l.videoModes.size() + " modos, lentos " + l.fastModes.size() + ", 10 bits " + l.tenBit);
     }
 
     /** Intervalo fixo; a 30 aceita-se um variável, que qualquer câmara tem. */
@@ -295,32 +305,48 @@ final class Cam {
     private Surface recordSurface;
     private Video recording;
     private int[] recordMode;
+    private boolean recordTen;
+    /** Sessão de câmara lenta: mais limitada, e quase tudo no automático. */
+    private boolean fast;
+
+    private static final class Try { final boolean phys, ten; final int[] mode; Try(boolean phys, boolean ten, int[] mode) { this.phys = phys; this.ten = ten; this.mode = mode; } }
 
     private void attemptVideo(final int level) {
-        // Lente física, se for a macro; depois a lógica; por fim 1080p a 30.
-        final boolean phys = !lens.isMain();
+        // Lente física, se for a macro; depois a lógica; 10 bits antes de 8; por fim 1080p a 30.
         int[] want = s.videoMode();
-        int step = phys ? level : level + 1;
-        if (want == null || step > 2) { out.onError("O vídeo não arrancou nesta lente"); return; }
-        usingPhysical = step == 0;
+        List<Try> options = new ArrayList<Try>();
+        boolean slow = s.clip == Settings.SLOW, ten = s.tenBit && lens.tenBit && s.clip == Settings.NORMAL;
+        if (want != null) {
+            if (!lens.isMain() && !slow) { if (ten) options.add(new Try(true, true, want)); options.add(new Try(true, false, want)); }
+            if (ten) options.add(new Try(false, true, want));
+            options.add(new Try(false, false, want));
+            if (!slow) options.add(new Try(false, false, new int[]{1920, 1080, 30}));
+        }
+        if (level >= options.size()) {
+            if (slow) { s.setClip(Settings.NORMAL); configure(); out.onError("A câmara lenta não arrancou, voltei ao vídeo normal"); return; }
+            out.onError("O vídeo não arrancou nesta lente");
+            return;
+        }
+        Try o = options.get(level);
+        usingPhysical = o.phys;
         usingRaw = false;
         s.systemZoom = !usingPhysical;
-        recordMode = step == 2 ? new int[]{1920, 1080, 30} : want;
+        recordMode = o.mode;
+        recordTen = o.ten;
+        fast = slow;
         final int gen = ++generation;
         try {
             if (session != null) { session.close(); session = null; }
             closeReaders();
             if (surface != null) surface.release();
             String pid = usingPhysical ? lens.physicalId : null;
-            texture.setDefaultBufferSize(1920, 1080);
+            // Em câmara lenta, o visor tem de ter o tamanho da gravação.
+            texture.setDefaultBufferSize(fast ? recordMode[0] : 1920, fast ? recordMode[1] : 1080);
             surface = new Surface(texture);
             recordSurface = android.media.MediaCodec.createPersistentInputSurface();
-            Video.prime(context, recordSurface, recordMode);
-            List<Object> outs = new ArrayList<Object>();
-            outs.add(Api.output(surface, pid));
-            outs.add(Api.output(recordSurface, pid));
-            note("sessão de vídeo " + Settings.videoLabel(recordMode) + " física=" + usingPhysical);
-            Api.createSession(device, outs, new CameraCaptureSession.StateCallback() {
+            Video.prime(context, recordSurface, plan());
+            note("sessão de vídeo " + Settings.videoLabel(recordMode) + " física=" + usingPhysical + " tipo=" + s.clip + " 10 bits=" + recordTen);
+            CameraCaptureSession.StateCallback ready = new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession cs) {
                     if (gen != generation || device == null) { cs.close(); return; }
                     session = cs;
@@ -328,8 +354,8 @@ final class Cam {
                         preview = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
                         preview.addTarget(surface);
                         repeat();
-                        if (s.videoHeight != recordMode[1] || s.fps != recordMode[2]) note("gravo em " + Settings.videoLabel(recordMode));
                         out.onReady();
+                        if (s.tenBit && lens.tenBit && !recordTen && s.clip == Settings.NORMAL) out.onNotice("Os 10 bits não deram nesta combinação: grava em 8");
                     } catch (Exception e) { note("visor de vídeo: " + e); attemptVideo(level + 1); }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession cs) {
@@ -337,19 +363,34 @@ final class Cam {
                     note("combinação de vídeo recusada");
                     attemptVideo(level + 1);
                 }
-            }, main);
+            };
+            if (fast) {
+                List<Surface> both = new ArrayList<Surface>();
+                both.add(surface); both.add(recordSurface);
+                device.createConstrainedHighSpeedCaptureSession(both, ready, main);
+                return;
+            }
+            List<Object> outs = new ArrayList<Object>();
+            Object view = Api.output(surface, pid), rec = Api.output(recordSurface, pid);
+            if (recordTen) {
+                Api.range(rec, Api.HLG);
+                if (!Api.mixes(logical)) Api.range(view, Api.HLG);
+            }
+            outs.add(view); outs.add(rec);
+            Api.createSession(device, outs, ready, main);
         } catch (Exception e) { note("sessão de vídeo: " + e); attemptVideo(level + 1); }
     }
 
+    private Video.Plan plan() { return Video.Plan.of(recordMode, s.clip, s.speed, recordTen); }
+
     boolean isRecording() { return recording != null; }
-    String recordingMode() { return Settings.videoLabel(recordMode); }
 
     boolean startVideo(boolean audio) {
         if (recording != null || session == null || recordSurface == null || preview == null) return false;
         Video v = null;
         try {
             final int gen = generation;
-            v = Video.prepare(context, recordSurface, recordMode, orientation(deviceRotation), audio, new Video.Ended() {
+            v = Video.prepare(context, recordSurface, plan(), orientation(deviceRotation), audio, new Video.Ended() {
                 @Override public void onError(final String why) {
                     main.post(new Runnable() { @Override public void run() { if (gen == generation) { note(why); stopVideo(); } } });
                 }
@@ -381,19 +422,20 @@ final class Cam {
     }
 
     /** A Limpa junta fotos do sensor, por isso a sessão tem de as poder dar. */
-    private boolean needsRaw() { return s.lens != null && s.lens.raw && !s.video && (s.raw || s.mode == Settings.CLEAN); }
-    private boolean askedRaw, askedClean;
+    private boolean needsRaw() { return s.lens != null && s.lens.raw && !s.video && (s.raw || s.wantsRaw()); }
+    private boolean askedRaw, askedMany;
 
     /** Depois de mudar de modo; devolve se foi preciso refazer a sessão. */
     boolean modeChanged() {
-        if (device == null || s.video || askedRaw == needsRaw() && (!askedRaw || askedClean == (s.mode == Settings.CLEAN))) return false;
+        if (device == null || s.video || askedRaw == needsRaw() && (!askedRaw || askedMany == s.wantsRaw())) return false;
         configure();
         return true;
     }
 
     private void attempt(final int level) {
         askedRaw = needsRaw();
-        askedClean = s.mode == Settings.CLEAN;
+        askedMany = s.wantsRaw();
+        fast = false;
         // Da combinação ideal para a mais compatível.
         final boolean wantRaw = needsRaw();
         final boolean phys = !lens.isMain();
@@ -423,7 +465,7 @@ final class Cam {
             outs.add(Api.output(jpegReader.getSurface(), pid));
             if (usingRaw) {
                 Size rs = largest(map.getOutputSizes(ImageFormat.RAW_SENSOR), Integer.MAX_VALUE);
-                rawReader = ImageReader.newInstance(rs.getWidth(), rs.getHeight(), ImageFormat.RAW_SENSOR, s.mode == Settings.CLEAN ? 6 : 2);
+                rawReader = ImageReader.newInstance(rs.getWidth(), rs.getHeight(), ImageFormat.RAW_SENSOR, s.wantsRaw() ? 6 : 2);
                 rawReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                     @Override public void onImageAvailable(ImageReader r) {
                         final Image i = r.acquireNextImage();
@@ -440,10 +482,7 @@ final class Cam {
                             final boolean ok = sink.add(i);
                             i.close();
                             main.post(new Runnable() { @Override public void run() {
-                                if (seq == null || seq.raw != sink) return;
-                                if (ok) seq.got++; else seq.failed++;
-                                out.onFrame(RAW_MERGE, seq.got + seq.failed - 1, seq.total, null, 1, seq.name);
-                                advance();
+                                if (seq != null && seq.raw == sink) rawFrame(seq, ok);
                             } });
                             return;
                         }
@@ -509,7 +548,7 @@ final class Cam {
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, seq.focus * lens.minFocus);
         } else if (focusing) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO);
-        } else if (s.focusAuto) {
+        } else if (s.focusAuto || fast) {
             b.set(CaptureRequest.CONTROL_AF_MODE, s.video ? CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
@@ -518,7 +557,7 @@ final class Cam {
         b.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
         b.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
         boolean flash = s.light == Settings.LIGHT_FLASH && lens.flash && seq == null && !s.video;
-        if (s.expAuto || !lens.manualExposure) {
+        if (s.expAuto || !lens.manualExposure || fast) {
             b.set(CaptureRequest.CONTROL_AE_MODE, flash ? CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH : CameraMetadata.CONTROL_AE_MODE_ON);
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, s.ev);
         } else {
@@ -530,11 +569,11 @@ final class Cam {
             b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(s.video ? 1000000000L / recordMode[2] : 33333333L, (long) e[0]));
         }
         if (s.video) {
-            Range<Integer> fr = fpsRange(logical, recordMode[2]);
+            Range<Integer> fr = fast ? new Range<Integer>(recordMode[2], recordMode[2]) : fpsRange(logical, recordMode[2]);
             if (fr != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fr);
             // 2 = a estabilização também aparece no visor (Android 13+)
             int[] modes = chars().get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
-            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, !s.stabilize ? 0 : has(modes, 2) ? 2 : has(modes, 1) ? 1 : 0);
+            b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, !s.stabilize || fast ? 0 : has(modes, 2) ? 2 : has(modes, 1) ? 1 : 0);
         }
         // Numa sequência a luz e a cor não podem mudar entre fotos.
         b.set(CaptureRequest.CONTROL_AE_LOCK, seq != null && s.expAuto);
@@ -556,7 +595,8 @@ final class Cam {
 
     private void repeat() throws CameraAccessException {
         apply(preview, false);
-        session.setRepeatingRequest(preview.build(), callback(generation), main);
+        if (fast) session.setRepeatingBurst(((CameraConstrainedHighSpeedCaptureSession) session).createHighSpeedRequestList(preview.build()), callback(generation), main);
+        else session.setRepeatingRequest(preview.build(), callback(generation), main);
     }
 
     /** Foca uma vez no ponto tocado; no fim o valor passa para o marcador. */
@@ -570,7 +610,7 @@ final class Cam {
         int y = (int) Optics.clamp(p[1] * a.height() - h / 2f, 0, a.height() - h - 1);
         regions = new MeteringRectangle[]{new MeteringRectangle(x, y, w, h, MeteringRectangle.METERING_WEIGHT_MAX)};
         try {
-            if (lens.minFocus <= 0) { repeat(); out.onFocusDone(true); return; }
+            if (lens.minFocus <= 0 || fast) { repeat(); out.onFocusDone(true); return; }
             focusing = true;
             repeat();
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
@@ -677,6 +717,7 @@ final class Cam {
             shotOrientation = orientation(deviceRotation);
             b.set(CaptureRequest.JPEG_ORIENTATION, shotOrientation);
             b.set(CaptureRequest.JPEG_QUALITY, (byte) 97);
+            place(b);
             shotName = Saver.name();
             shotCrop = s.appCrop();
             capturing = true; single = true; jpegDone = false; resultDone = false; rawResult = null;
@@ -724,7 +765,8 @@ final class Cam {
 
     // ---- sequências: rajada, várias fotos numa e pilha de foco ----
 
-    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, RAW_MERGE = 3, PANO = 4, MAX_BURST = 30;
+    static final int BURST = 0, MERGE = 1, FOCUS_STACK = 2, RAW_MERGE = 3, PANO = 4, TRAIL = 5, RAW_STACK = 6, RAW_STARS = 7, MAX_BURST = 30;
+    private static final int MAX_TRAIL = 40;
 
     private static final class Seq {
         int type, total, got, failed;
@@ -745,19 +787,39 @@ final class Cam {
         int flying;
         long asked, shift;
         long[] exposure;
+        /** Captura longa: quantas já se pediram, até quantas, e quando acaba (uptime, ms). */
+        int sent, limit = Integer.MAX_VALUE;
+        long until;
+        /** Pilha em RAW: posição em que vai, fotos por posição e as que já chegaram desta. */
+        int at, per, here;
+
+        boolean raws() { return type == RAW_MERGE || type == RAW_STACK || type == RAW_STARS; }
         /** Quanto esperar pela foto seguinte antes de desistir, em ms. */
         long patience = 5000;
     }
 
     private Seq seq;
 
-    /** Acaba já uma sequência RAW longa, com as fotos que houver; false se ainda forem poucas. */
-    boolean finishRaw() {
+    /** Acaba já uma captura longa, com as fotos que houver; false se ainda forem poucas. */
+    boolean finish() {
         final Seq q = seq;
-        if (q == null || q.type != RAW_MERGE || q.raw.count() < 3 || q.frames.isEmpty()) return false;
+        if (q == null) return false;
+        if (q.type == TRAIL) {
+            if (q.got < 4) return false;
+            q.stopping = true;
+            return true;
+        }
+        if (q.type != RAW_MERGE && q.type != RAW_STARS || q.raw.count() < 3 || q.frames.isEmpty()) return false;
+        q.stopping = true;
         try { session.abortCaptures(); } catch (Exception e) { note("acabar: " + e); }
         main.postDelayed(new Runnable() { @Override public void run() { if (seq == q) endSequence(); } }, 400);
         return true;
+    }
+
+    /** A app vai para segundo plano: aproveita-se o que uma captura longa já tiver. */
+    void rescue() {
+        Seq q = seq;
+        if (q != null && (q.type == TRAIL && q.got >= 4 || q.type == RAW_STARS && q.raw.count() >= 3 && !q.frames.isEmpty())) endSequence();
     }
 
     private void dropSequence() {
@@ -794,17 +856,69 @@ final class Cam {
         } catch (Exception e) { note("sequência: " + e); seq = null; capturing = false; update(); return false; }
     }
 
-    /** Pode juntar em RAW com a sessão atual? */
-    boolean canMergeRaw() { return usingRaw && lens != null && lens.manualExposure && session != null && RawBurst.room(context, rawReader.getWidth(), rawReader.getHeight(), 12); }
+    /** Há sensor RAW nesta sessão, e espaço para estas fotos? */
+    boolean canMergeRaw(int frames) { return usingRaw && lens != null && lens.manualExposure && session != null && RawBurst.room(context, rawReader.getWidth(), rawReader.getHeight(), frames); }
+
+    /** Fotos RAW de uma pilha: várias por posição, para tirar grão. */
+    static int perStep(int positions) { return positions > 8 ? 2 : 3; }
+
+    /**
+     * Arrasto: fotos seguidas, todas com a mesma exposição, até alguém parar. Devolve a exposição {tempo, ISO} e a duração
+     * máxima em ms, ou null se não der agora.
+     */
+    long[] trail(boolean steady) {
+        if (session == null || jpegReader == null || capturing || focusing) return null;
+        Seq q = new Seq();
+        q.type = TRAIL;
+        q.name = Saver.name();
+        q.crop = s.appCrop();
+        q.total = q.limit = MAX_TRAIL;
+        if (lens.minFocus > 0) q.focus = s.focusAuto ? s.liveFocusPos : s.focusPos;
+        long time = s.expAuto ? s.liveTimeNs : s.timeNs;
+        int iso = s.expAuto ? s.liveIso : s.iso;
+        if (lens.manualExposure) q.exposure = s.expAuto ? Optics.trail(time, iso, lens.isoMin, lens.isoMax, lens.timeMin, lens.timeMax, steady) : new long[]{time, iso};
+        else q.exposure = null;
+        long t = q.exposure == null ? time : q.exposure[0], most = Math.max(12000, MAX_TRAIL * t / 1000000L * 5 / 4);
+        q.until = android.os.SystemClock.uptimeMillis() + most;
+        q.patience = 5000 + 3 * t / 1000000L;
+        seq = q;
+        capturing = true;
+        try {
+            repeat();
+            feed(q);
+            watch(q, 0);
+            note("arrasto: t=" + t + " iso=" + (q.exposure == null ? iso : q.exposure[1]) + " parado=" + steady);
+            return new long[]{t, q.exposure == null ? iso : q.exposure[1], most};
+        } catch (Exception e) { note("arrasto: " + e); seq = null; capturing = false; update(); return null; }
+    }
+
+    /** Mantém duas fotos a caminho até acabar o tempo, o número ou alguém parar. */
+    private void feed(final Seq q) throws CameraAccessException {
+        while (!q.stopping && q.flying < 2 && q.sent < q.limit && android.os.SystemClock.uptimeMillis() < q.until) {
+            if (q.type == TRAIL) session.capture(still(), sequenceCallback(q), main);
+            else session.capture(rawRequest(q.exposure), rawCallback(q), main);
+            q.flying++; q.sent++;
+        }
+        if (q.flying <= 0) endSequence();
+    }
+
+    /** Uma das fotos pedidas por feed já não está a caminho. */
+    private void landed(Seq q) {
+        q.flying--;
+        try { feed(q); } catch (Exception e) { note("sequência: " + e); endSequence(); }
+    }
 
     /**
      * Uma foto normal, uma RAW para medir a luz e a seguir a sequência RAW. A exposição enche o sensor sem rebentar as
      * luzes, em vez de seguir o automático, que foi pensado para o JPEG. guess = luz a dar se a medição falhar.
      */
-    boolean rawSequence(double guess, boolean steady) {
-        if (session == null || jpegReader == null || capturing || focusing || !canMergeRaw()) return false;
+    boolean rawSequence(int type, double guess, boolean steady) {
+        float[] steps = type == RAW_STACK ? s.stackPositions() : null;
+        if (type == RAW_STACK && steps == null) return false;
+        if (session == null || jpegReader == null || capturing || focusing || !canMergeRaw(steps != null ? steps.length * perStep(steps.length) : type == RAW_STARS ? 30 : 12)) return false;
         final Seq q = new Seq();
-        q.type = RAW_MERGE;
+        q.type = type;
+        q.positions = steps;
         q.patience = 6000;
         q.name = Saver.name();
         q.total = 13;
@@ -819,10 +933,34 @@ final class Cam {
             q.raw.chars = chars();
             q.raw.orientation = orientation(seqRotation);
             q.raw.zoom = usingPhysical ? s.appCrop() : s.zoom / lens.unit;
+            q.raw.kind = type;
+            q.raw.focal = (float) (focal(q.raw.chars) * rawReader.getWidth());
+            if (type == RAW_STARS && lens.minFocus > 0) q.focus = s.focusAuto ? 0 : s.focusPos;   // no automático, infinito
+            if (steps != null) q.focus = steps[0];
+            if (q.focus >= 0) {   // primeiro o foco vai para o sítio; rawStart corre quando a lente parar
+                q.waiting = true;
+                q.since = android.os.SystemClock.uptimeMillis();
+                repeat();
+            } else { repeat(); rawStart(q); }
+            watch(q, 0);
+            return true;
+        } catch (Exception e) {
+            note("raw: " + e);
+            rawSink = null;
+            if (q.raw != null) q.raw.close();
+            seq = null; capturing = false;
+            update();
+            return false;
+        }
+    }
+
+    /** Foto normal e medição da luz. */
+    private void rawStart(final Seq q) {
+        try {
             q.raw.probing = s.expAuto;
             rawSink = q.raw;
-            repeat();
             session.capture(still(), sequenceCallback(q), main);
+            q.raw.orientation = orientation(seqRotation);   // a mesma da foto normal, mesmo que o telemóvel tenha virado entretanto
             if (s.expAuto) {
                 CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
                 b.addTarget(rawReader.getSurface());
@@ -838,17 +976,8 @@ final class Cam {
                     @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) { measured(q, null); }
                 }, main);
                 main.postDelayed(new Runnable() { @Override public void run() { measured(q, null); } }, 1500 + 3 * s.liveTimeNs / 1000000L);
-            } else launch(q, new long[]{s.timeNs, s.iso, Optics.shots(s.timeNs)});   // em manual respeita-se à letra
-            watch(q, 0);
-            return true;
-        } catch (Exception e) {
-            note("raw: " + e);
-            rawSink = null;
-            if (q.raw != null) q.raw.close();
-            seq = null; capturing = false;
-            update();
-            return false;
-        }
+            } else launch(q, new long[]{s.timeNs, s.iso, q.type == RAW_STARS ? 1 : Optics.shots(s.timeNs)});   // em manual respeita-se à letra
+        } catch (Exception e) { note("raw: " + e); endSequence(); }
     }
 
     private void measured(Seq q, float[] light) {
@@ -857,6 +986,11 @@ final class Cam {
         long t = q.probeTime > 0 ? q.probeTime : s.liveTimeNs;
         int iso = q.probeIso > 0 ? q.probeIso : s.liveIso;
         note("raw: medida t=" + t + " iso=" + iso + (light == null ? " sem medição" : " claro=" + light[0] + " rebentado=" + light[1]) + " ganho=" + gain + " parado=" + q.steady);
+        if (q.type == RAW_STARS) try {
+            Integer white = q.raw.chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+            launch(q, Optics.stars(light == null ? -1 : light[0], t, iso, lens.isoMin, lens.isoMax, lens.timeMax, q.raw.focal * q.raw.zoom, white == null ? 1 : Math.max(1, 32000 / white)));
+            return;
+        } catch (Exception e) { note("estrelas: " + e); endSequence(); return; }
         try { launch(q, Optics.plan(t, iso, lens.isoMin, lens.isoMax, lens.timeMin, lens.timeMax, gain, q.steady)); }
         catch (Exception e) { note("raw: " + e); endSequence(); }
     }
@@ -864,25 +998,56 @@ final class Cam {
     private void launch(final Seq q, long[] plan) throws CameraAccessException {
         q.launched = true;
         final long t = plan[0];
-        final int iso = (int) plan[1], n = (int) plan[2];
-        q.total = n + 1;
+        int n = (int) plan[2];
+        q.exposure = new long[]{t, plan[1]};
         q.patience = 6000 + 4 * t / 1000000L;
-        List<CaptureRequest> all = new ArrayList<CaptureRequest>();
-        for (int i = 0; i < n; i++) {
-            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-            b.addTarget(rawReader.getSurface());
-            apply(b, true);
-            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
-            b.set(CaptureRequest.CONTROL_AE_LOCK, false);
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, t));
-            b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
-            if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
-            all.add(b.build());
+        if (q.type == RAW_STARS) {
+            q.raw.group = n;
+            q.raw.exposure = t / 1e9;
+            q.total = Integer.MAX_VALUE;
+            q.until = android.os.SystemClock.uptimeMillis() + STARS_MS;
+            q.limit = 30 * n;
+            plan = new long[]{t, plan[1], n, STARS_MS};
+            note("estrelas: t=" + t + " iso=" + plan[1] + " a somar de " + n + " em " + n + ", focal " + q.raw.focal);
+            feed(q);
+            out.onPlanned(q.type, plan, q.steady);
+            return;
         }
+        if (q.type == RAW_STACK) {
+            q.per = perStep(q.positions.length);
+            n = q.per * q.positions.length;
+            q.total = n + 1;
+            rawStep(q);
+        } else {
+            q.total = n + 1;
+            session.captureBurst(rawRequests(q.exposure, n), rawCallback(q), main);
+        }
+        note("raw: " + n + " fotos, t=" + t + " iso=" + plan[1]);
+        out.onPlanned(q.type, plan, q.steady);
+    }
+
+    /** Duração das Estrelas, se ninguém tocar antes. */
+    static final int STARS_MS = 120000;
+
+    private CaptureRequest rawRequest(long[] e) throws CameraAccessException {
+        CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+        b.addTarget(rawReader.getSurface());
+        apply(b, true);
+        expose(b, e);
+        b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+        if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
+        return b.build();
+    }
+
+    private List<CaptureRequest> rawRequests(long[] e, int n) throws CameraAccessException {
+        List<CaptureRequest> all = new ArrayList<CaptureRequest>();
+        for (int i = 0; i < n; i++) all.add(rawRequest(e));
+        return all;
+    }
+
+    private CameraCaptureSession.CaptureCallback rawCallback(final Seq q) {
         final RawBurst raw = q.raw;
-        session.captureBurst(all, new CameraCaptureSession.CaptureCallback() {
+        return new CameraCaptureSession.CaptureCallback() {
             @Override public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest r, TotalCaptureResult total) {
                 if (raw.result == null) raw.logical = total;
                 if (raw.result == null) raw.result = usingPhysical ? Api.physical(total, lens.physicalId) : total;
@@ -890,12 +1055,42 @@ final class Cam {
             @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
                 if (seq != q) return;
                 note("raw, foto falhou: " + f.getReason());
-                q.failed++;
-                advance();
+                rawFrame(q, false);
             }
-        }, main);
-        note("raw: " + n + " fotos, t=" + t + " iso=" + iso);
-        out.onPlanned(plan, q.steady);
+        };
+    }
+
+    /** As fotos desta posição de foco. */
+    private void rawStep(Seq q) throws CameraAccessException {
+        q.here = 0;
+        q.raw.step = q.at;
+        session.captureBurst(rawRequests(q.exposure, q.per), rawCallback(q), main);
+    }
+
+    /** Chegou (ou falhou) uma foto RAW. */
+    private void rawFrame(Seq q, boolean ok) {
+        if (ok) q.got++; else q.failed++;
+        out.onFrame(q.type, q.got + q.failed - 1, q.total, null, 1, q.name);
+        if (q.type == RAW_STARS) { landed(q); return; }
+        if (q.type == RAW_STACK && ++q.here >= q.per && q.at + 1 < q.positions.length) try {
+            q.at++;
+            q.focus = q.positions[q.at];
+            q.seen = 0;
+            q.since = android.os.SystemClock.uptimeMillis();
+            q.waiting = true;
+            repeat();
+        } catch (Exception e) { note("pilha: " + e); endSequence(); return; }
+        advance();
+    }
+
+    /** Distância focal a dividir pela largura da imagem. */
+    private double focal(CameraCharacteristics k) {
+        Rect active = k.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        Size all = k.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+        double f = lens.focalMm / lens.sensorWidthMm * (all != null && active != null && active.width() > 0 ? all.getWidth() / (double) active.width() : 1);
+        float[] in = k.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+        Rect pre = k.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+        return in != null && in.length > 0 && pre != null && Math.abs(in[0] / pre.width() / f - 1) < 0.15 ? in[0] / pre.width() : f;
     }
 
     // ---- panorâmica ----
@@ -917,14 +1112,7 @@ final class Cam {
             q.shift = t / 2 + (same ? 0 : android.os.SystemClock.elapsedRealtimeNanos() - System.nanoTime());
             Panorama.Camera c = new Panorama.Camera();
             c.w = jpegReader.getWidth(); c.h = jpegReader.getHeight();
-            CameraCharacteristics k = chars();
-            Rect active = k.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-            Size all = k.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
-            double f = lens.focalMm / lens.sensorWidthMm * (all != null && active != null && active.width() > 0 ? all.getWidth() / (double) active.width() : 1);
-            float[] in = k.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
-            Rect pre = k.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
-            if (in != null && in.length > 0 && pre != null && Math.abs(in[0] / pre.width() / f - 1) < 0.15) f = in[0] / pre.width();
-            c.focal = f * c.w * (usingPhysical ? 1 : s.zoom / lens.unit);
+            c.focal = focal(chars()) * c.w * (usingPhysical ? 1 : s.zoom / lens.unit);
             Integer so = logical.get(CameraCharacteristics.SENSOR_ORIENTATION);
             c.toDevice = Panorama.toDevice(so == null ? 90 : so, lens.front);
             c.exposure = t / 1e9;
@@ -950,16 +1138,11 @@ final class Cam {
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(jpegReader.getSurface());
             apply(b, true);
-            if (q.exposure != null) {
-                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
-                b.set(CaptureRequest.CONTROL_AE_LOCK, false);
-                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, q.exposure[0]);
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, (int) q.exposure[1]);
-                b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, q.exposure[0]));
-            }
+            if (q.exposure != null) expose(b, q.exposure);
             if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
             b.set(CaptureRequest.JPEG_ORIENTATION, 0);
             b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
+            place(b);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureFailed(CameraCaptureSession cs, CaptureRequest r, CaptureFailure f) {
                     if (seq != q) return;
@@ -991,14 +1174,29 @@ final class Cam {
         apply(b, true);
         // Com ZSL o sistema podia devolver uma imagem anterior à mudança de foco.
         if (Api.ENABLE_ZSL != null) b.set(Api.ENABLE_ZSL, false);
-        if (seq.type == MERGE) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST);
+        if (seq.type == MERGE || seq.type == TRAIL) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST);
         if (seq.got == 0) seqRotation = deviceRotation;
         b.set(CaptureRequest.JPEG_ORIENTATION, orientation(seqRotation));
         b.set(CaptureRequest.JPEG_QUALITY, (byte) 97);
+        place(b);
+        if (seq.exposure != null) expose(b, seq.exposure);
         return b.build();
     }
 
     private int seqRotation;
+    /** Onde se está, para gravar na fotografia; null se a pessoa não o pediu. */
+    android.location.Location location;
+
+    private void place(CaptureRequest.Builder b) { if (location != null && android.os.SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos() < 600000000000L) b.set(CaptureRequest.JPEG_GPS_LOCATION, location); }
+
+    /** Exposição à mão: {tempo, ISO}. */
+    private static void expose(CaptureRequest.Builder b, long[] e) {
+        b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_AE_LOCK, false);
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, e[0]);
+        b.set(CaptureRequest.SENSOR_SENSITIVITY, (int) e[1]);
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33333333L, e[0]));
+    }
 
     private int orientation(int device) {
         Integer so = logical.get(CameraCharacteristics.SENSOR_ORIENTATION);
@@ -1018,6 +1216,11 @@ final class Cam {
     }
 
     private void shootNext() {
+        if (seq.raws()) {
+            if (!seq.launched) { rawStart(seq); return; }
+            try { rawStep(seq); } catch (Exception e) { note("pilha: " + e); endSequence(); }
+            return;
+        }
         try { session.capture(still(), sequenceCallback(seq), main); }
         catch (Exception e) { note("sequência: " + e); endSequence(); }
     }
@@ -1028,7 +1231,7 @@ final class Cam {
                 if (seq != q) return;
                 note("sequência, foto falhou: " + f.getReason());
                 q.failed++;
-                advance();
+                if (q.type == TRAIL) landed(q); else advance();
             }
         };
     }
@@ -1048,16 +1251,18 @@ final class Cam {
     private void sequenceFrame(byte[] data) {
         Seq q = seq;
         int i = q.got++;
-        if (q.type != BURST) q.frames.add(data);
+        // No Arrasto as fotos vão para ficheiros; aqui só fica a primeira, para os dados da câmara.
+        if (q.type != BURST && (q.type != TRAIL || i == 0)) q.frames.add(data);
         out.onFrame(q.type, i, q.total, data, q.crop, q.name);
-        advance();
+        if (q.type == TRAIL) landed(q); else if (q.type != RAW_STARS) advance();
     }
 
     private void advance() {
         Seq q = seq;
         if (q == null) return;
-        if (q.got + q.failed >= q.total || q.stopping) { if (q.type != MERGE && q.type != RAW_MERGE || q.got + q.failed >= q.total) { endSequence(); return; } }
-        if (q.type != MERGE && q.type != RAW_MERGE) try { step(); } catch (Exception e) { note("sequência: " + e); endSequence(); }
+        boolean steps = q.type == BURST || q.type == FOCUS_STACK;   // estas avançam foto a foto
+        if (q.got + q.failed >= q.total || q.stopping && steps) { endSequence(); return; }
+        if (steps) try { step(); } catch (Exception e) { note("sequência: " + e); endSequence(); }
     }
 
     private void endSequence() {
@@ -1067,7 +1272,7 @@ final class Cam {
         capturing = false;
         rawSink = null;
         update();
-        if (q.type == RAW_MERGE) {
+        if (q.raws()) {
             q.raw.jpeg = q.frames.isEmpty() ? null : q.frames.get(0);
             q.raw.crop = s.appCrop();
             out.onRawBurst(q.raw);
@@ -1077,7 +1282,7 @@ final class Cam {
 
     /** Se a câmara deixar de responder a meio, aproveita-se o que já chegou. */
     private void watch(final Seq q, final int before) {
-        long t = q.type == RAW_MERGE || s.expAuto ? 200 : s.timeNs / 1000000L;
+        long t = q.raws() || s.expAuto ? 200 : s.timeNs / 1000000L;
         main.postDelayed(new Runnable() { @Override public void run() {
             if (seq != q) return;
             int now = q.got + q.failed;

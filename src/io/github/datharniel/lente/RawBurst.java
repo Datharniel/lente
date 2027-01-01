@@ -42,6 +42,19 @@ final class RawBurst {
     int orientation;
     String name;
     RawFusion.Meta meta;
+    /** Cam.RAW_MERGE, RAW_STACK ou RAW_STARS. */
+    int kind = Cam.RAW_MERGE;
+    /** Posição de foco das fotos que estão a chegar, e a de cada uma que já chegou. */
+    volatile int step;
+    final List<Integer> steps = new ArrayList<Integer>();
+    /** Estrelas: fotos somadas em cada uma, duração de cada foto (s), focal em píxeis e o meio de cada exposição (s). */
+    volatile int group = 1;
+    volatile double exposure;
+    float focal;
+    final List<Double> times = new ArrayList<Double>();
+    private short[] sum;
+    private int summed;
+    private long first;
 
     RawBurst(Context c, int w, int h) throws IOException {
         this.w = w; this.h = h;
@@ -49,12 +62,6 @@ final class RawBurst {
         path = f;
         file = new RandomAccessFile(f, "rw");
         channel = file.getChannel();
-    }
-
-    /** Restos de quando a app foi fechada a meio. */
-    static void clean(Context c) {
-        File[] all = c.getCacheDir().listFiles();
-        if (all != null) for (File f : all) if (f.getName().startsWith("raw") && f.getName().endsWith(".bin")) f.delete();
     }
 
     static boolean room(Context c, int w, int h, int frames) { return c.getCacheDir().getUsableSpace() > 2L * w * h * frames + 400000000L; }
@@ -81,6 +88,26 @@ final class RawBurst {
             ByteBuffer b = p.getBuffer();
             int stride = p.getRowStride();
             long at = 2L * w * h * count;
+            if (group > 1) {
+                if (sum == null) sum = new short[w * h];
+                if (summed == 0) first = i.getTimestamp();
+                RawFusion.sum(b.order(ByteOrder.nativeOrder()).asShortBuffer(), stride / 2, w, h, sum, summed == 0);
+                if (++summed < group) return true;
+                summed = 0;
+                ByteBuffer o = ByteBuffer.allocate(1 << 20).order(ByteOrder.nativeOrder());
+                for (int n = 0; n < sum.length; ) {
+                    int m = Math.min(1 << 19, sum.length - n);
+                    o.clear();
+                    o.asShortBuffer().put(sum, n, m);
+                    o.limit(2 * m);
+                    while (o.hasRemaining()) at += channel.write(o, at);
+                    n += m;
+                }
+                times.add((first + i.getTimestamp()) / 2e9 + exposure / 2);
+                steps.add(step);
+                count++;
+                return true;
+            }
             if (stride == 2 * w) {
                 b.limit(b.position() + 2 * w * h);
                 while (b.hasRemaining()) at += channel.write(b, at);
@@ -88,6 +115,8 @@ final class RawBurst {
                 b.limit(Math.min(b.capacity(), y * stride + 2 * w)); b.position(y * stride);
                 while (b.hasRemaining()) at += channel.write(b, at);
             }
+            times.add(i.getTimestamp() / 1e9 + exposure / 2);
+            steps.add(step);
             count++;
             return true;
         } catch (Exception e) { error = "receber: " + e; return false; }
@@ -178,7 +207,9 @@ final class RawBurst {
                 && Math.abs(k[0]) + Math.abs(k[1]) + Math.abs(k[2]) > 1e-5 && Math.abs(k[0]) < 1) { m.distortion = k; m.intrinsic = in; }
         m.zoom = Math.max(1, zoom);
         Rect full = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE), used = Api.get(result, Api.RAW_CROP);
-        if (used != null && full != null && used.width() > 0 && used.width() < full.width() * 0.97f) m.zoom = Math.max(1, m.zoom * used.width() / full.width());
+        m.focal = focal;
+        if (used != null && full != null && used.width() > 0 && used.width() < full.width() * 0.97f) { m.zoom = Math.max(1, m.zoom * used.width() / full.width()); m.focal *= full.width() / (float) used.width(); }
+        m.summed(group);
         log.append("raw: ").append(w).append('x').append(h).append(" n=").append(count).append(" cfa=").append(m.cfa).append(" branco=").append(m.white).append(" preto=").append(m.black[0])
                 .append(" s=").append(m.s).append(" o=").append(m.o).append(" wb=").append(m.wb[0]).append('/').append(m.wb[2]).append(" zoom=").append(m.zoom)
                 .append(" vinheta=").append(m.shading != null).append(" distorção=").append(m.distortion != null)

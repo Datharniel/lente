@@ -111,6 +111,24 @@ final class Edit {
 
     private static float cubic(float x) { x = Math.abs(x); return x < 1 ? (1.5f * x - 2.5f) * x * x + 1 : x < 2 ? ((-0.5f * x + 2.5f) * x - 4) * x + 2 : 0; }
 
+    /** Recorte ao centro {x0, y0, x1, y1}, em múltiplos de 8 para o mapa de ganho, a um quarto, bater certo. */
+    static int[] centre(int w, int h, float k, float ratio) {
+        double cw = w / (double) Math.max(1, k), ch = h / (double) Math.max(1, k);
+        if (ratio > 0) {
+            double want = w >= h ? ratio : 1 / ratio;
+            if (cw / ch > want) cw = ch * want; else ch = cw / want;
+        } else if (k <= 1.01f) return new int[]{0, 0, w, h};
+        int x0 = (int) Math.round((w - cw) / 16) * 8, y0 = (int) Math.round((h - ch) / 16) * 8, nw = Math.min(w - x0, (int) Math.round(cw / 8) * 8), nh = Math.min(h - y0, (int) Math.round(ch / 8) * 8);
+        return new int[]{x0, y0, x0 + nw, y0 + nh};
+    }
+
+    Edit copy() {
+        Edit e = new Edit();
+        System.arraycopy(v, 0, e.v, 0, v.length);
+        e.turn = turn; e.ratio = ratio; e.zoom = zoom; e.x = x; e.y = y;
+        return e;
+    }
+
     /** Tamanho da foto final, a partir do tamanho do ficheiro. */
     int[] size(int w, int h, int base) {
         boolean side = base % 180 != 0;

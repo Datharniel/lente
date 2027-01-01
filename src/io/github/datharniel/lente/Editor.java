@@ -108,7 +108,7 @@ final class Editor extends View {
             float x = tabX(i);
             boolean on = i == tab;
             p.setTextAlign(Paint.Align.CENTER);
-            text(c, Edit.NAMES[i], x, tabsY(), 12.5f, on ? WHITE : GREY, medium);
+            text(c, Edit.NAMES[i], x, tabsY(), 12, on ? WHITE : GREY, medium);
             boolean used = i == 0 ? edit.geometry() : edit.v[i] != 0;
             if (on) { stroke(accent, 2.4f); c.drawLine(x - 12 * d, tabsY() + 15 * d, x + 12 * d, tabsY() + 15 * d, p); }
             else if (used) { fill(accent); c.drawCircle(x, tabsY() + 15 * d, 2.2f * d, p); }
@@ -142,7 +142,7 @@ final class Editor extends View {
         p.setTypeface(medium); p.setTextSize(14 * d);
         float hw = p.measureText(t) / 2 + 14 * d;
         if (strong) { fill(accent); r.set(x - hw, y - 17 * d, x + hw, y + 17 * d); c.drawRoundRect(r, 17 * d, 17 * d, p); }
-        text(c, t, x, y, 14, strong ? DARK : WHITE, medium);
+        text(c, t, x, y, 14, strong ? DARK : x > getWidth() / 2f ? 0xFF6F7772 : WHITE, medium);
     }
 
     private void fill(int color) { p.setStyle(Paint.Style.FILL); p.setColor(color); }

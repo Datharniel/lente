@@ -8,11 +8,12 @@
 #include "lente.c"
 
 typedef struct { int n, size; void *p; } Arr;
-static jsize len(JNIEnv *e, jarray a) { return ((Arr *) a)->n; }
-static void *crit(JNIEnv *e, jarray a, jboolean *c) { return ((Arr *) a)->p; }
-static void rel(JNIEnv *e, jarray a, void *p, jint m) {}
-static void ints(JNIEnv *e, jintArray a, jsize s, jsize n, jint *o) { if (s + n > ((Arr *) a)->n) abort(); memcpy(o, (jint *) ((Arr *) a)->p + s, n * 4L); }
-static void floats(JNIEnv *e, jfloatArray a, jsize s, jsize n, jfloat *o) { if (s + n > ((Arr *) a)->n) abort(); memcpy(o, (jfloat *) ((Arr *) a)->p + s, n * 4L); }
+static int held;
+static jsize len(JNIEnv *e, jarray a) { if (held) abort(); return ((Arr *) a)->n; }
+static void *crit(JNIEnv *e, jarray a, jboolean *c) { held++; return ((Arr *) a)->p; }
+static void rel(JNIEnv *e, jarray a, void *p, jint m) { if (--held < 0) abort(); }
+static void ints(JNIEnv *e, jintArray a, jsize s, jsize n, jint *o) { if (held || s + n > ((Arr *) a)->n) abort(); memcpy(o, (jint *) ((Arr *) a)->p + s, n * 4L); }
+static void floats(JNIEnv *e, jfloatArray a, jsize s, jsize n, jfloat *o) { if (held || s + n > ((Arr *) a)->n) abort(); memcpy(o, (jfloat *) ((Arr *) a)->p + s, n * 4L); }
 
 static uint64_t z = 88172645463325252ull;
 static uint32_t rnd(void) { z ^= z << 13; z ^= z >> 7; z ^= z << 17; return (uint32_t) (z >> 16); }
@@ -55,8 +56,8 @@ int main(int argc, char **argv) {
           ok[4] = NAME(robust)(e, 0, mk((long) mw * rows, 4, 0, 1), odd(mw), odd(ry), odd(rows), mk(4L * w * k, 4, 0, 1), mk(4L * w * k, 4, 0, .1f), odd(w), odd(k), nd, mi(4, c), 1e-3f, 1e-2f, mk(4L * w * (have > 0 ? have : 0) + 10L * w * k, 4, 0, 0), o); s[4] = mean(o); }
         { int mw = in(16, 120), have = in(4, 60), ry = in(0, 40), nx = w / 16 + 2, rows = in(1, 40), hx = in(4, 60), h0 = in(0, 9), h1 = h0 + in(1, 40); long nn = (long) nx * (rows / 16 + 2), hn = (long) hx * (h1 - h0); int d[9] = {odd(w), odd(rows), odd(nx), odd(mw), odd(ry), odd(have), odd(hx), odd(h0), odd(h1)}; o = mk(8L * w * rows, 4, 0, 0);
           ok[5] = NAME(gather)(e, 0, mi(9, d), mi(4, c), mk(nn, 4, -5, mw + 5), mk(nn, 4, ry - 5, ry + have + 5), mk(nn, 4, -5, 2 * hx + 5), mk(nn, 4, 2 * h0 - 5, 2 * h1 + 5), mk(hn, 4, 0, 1), mk(hn, 4, .7f, 3), mk(hn, 4, -.2f, .2f), mk(hn, 4, .7f, 3), mk((long) mw * have, 4, 0, 1), o); s[5] = mean(o); }
-        { int st = 1 << in(0, 4); Arr *q = mk(n, 2, 0, 0); ok[6] = NAME(luma)(e, 0, mk(n, 2, 0, 65535), (jcharArray) q, odd(w), odd(h), odd(y0), odd(y1), odd(st), mk((long) hw * hh, 1, 0, 255), odd(hw), 300, in(0, 1) ? .7f : 0, mk((long) (w / 2) * (h / 2), 4, 0, 1), odd(w / 2), odd(h / 2)); for (int i = 0; i < q->n; i++) s[6] += ((uint16_t *) q->p)[i]; s[6] /= n;
-          o = mk(n, 4, 0, 0); ok[7] = NAME(chroma)(e, 0, mk(n, 4, 0, 1), mk(n, 4, -.2f, .2f), mk(n, 4, -.2f, .2f), o, mk(n, 4, 0, 0), odd(w), odd(h), odd(y0), odd(y1), odd(st), mk(n, 1, 0, 255), odd(w), .01f, .01f); s[7] = mean(o); }
+        { int st = 1 << in(0, 4); Arr *q = mk((long) w * (y1 - y0), 2, 0, 0); ok[6] = NAME(luma)(e, 0, mk(n, 2, 0, 65535), (jcharArray) q, odd(w), odd(h), odd(y0), odd(y1), odd(st), mk((long) hw * hh, 1, 0, 255), odd(hw), 300, in(0, 1) ? .7f : 0, mk((long) (w / 2) * (h / 2), 4, 0, 1), odd(w / 2), odd(h / 2)); for (int i = 0; i < q->n; i++) s[6] += ((uint16_t *) q->p)[i]; s[6] /= n;
+          o = mk((long) w * (y1 - y0), 4, 0, 0); ok[7] = NAME(chroma)(e, 0, mk(n, 4, 0, 1), mk(n, 4, -.2f, .2f), mk(n, 4, -.2f, .2f), o, mk((long) w * (y1 - y0), 4, 0, 0), odd(w), odd(h), odd(y0), odd(y1), odd(st), mk(n, 1, 0, 255), odd(w), .01f, .01f); s[7] = mean(o); }
         { int tw = in(2, 12), th = in(2, 12), d[8] = {odd(w), odd(h), odd(hw), odd(hh), odd(y0), odd(y1), odd(tw), odd(th)}; Arr *fl = mk(23, 4, .2f, .9f), *tb = mk(4098, 4, 0, 1), *px = mk((long) w * (y1 - y0), 4, 0, 0); if (fl->n > 14) ((float *) fl->p)[14] = 22598;
           ok[8] = NAME(finish)(e, 0, mi(8, d), (jfloatArray) fl, mk(n, 2, 0, 60000), mk((long) hw * hh, 4, -.1f, .1f), mk((long) hw * hh, 4, -.1f, .1f), mk((long) tw * th, 4, 0, 1), mk((long) tw * th, 4, -2, 1), (jfloatArray) tb, in(0, 1) ? mk(257, 4, 0, 1) : 0, (jintArray) px); if (ok[8]) for (int i = 0; i < px->n; i++) s[8] += (((uint8_t *) px->p)[4L * i] + ((uint8_t *) px->p)[4L * i + 1]) / (double) px->n; }
         for (int i = 0; i < 9; i++) { all_++; yes += ok[i]; }

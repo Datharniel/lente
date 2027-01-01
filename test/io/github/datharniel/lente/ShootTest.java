@@ -1,0 +1,37 @@
+package io.github.datharniel.lente;
+import java.io.*; import java.nio.ShortBuffer; import java.util.*;
+
+/** As contas de cada captura nova: exposições, somas de fotos, séries com os mesmos tons, e fotos sem dados pessoais. */
+public class ShootTest {
+    static int checks; static void ok(boolean b, String m) { checks++; if (!b) throw new AssertionError(m); }
+    static final RawFusion.Progress NONE = new RawFusion.Progress() { public void at(float p) {} };
+    static double mean(FusionTest.Mem m) { double s = 0; for (int p : m.p) s += (p >> 8) & 255; return s / m.p.length; }
+    static boolean has(byte[] a, String w) throws Exception { byte[] b = w.getBytes("UTF-8"); for (int i = 0; i + b.length <= a.length; i++) { int k = 0; while (k < b.length && a[i + k] == b[k]) k++; if (k == b.length) return true; } return false; }
+    static byte[] seg(int m, String s) throws Exception { ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = s.getBytes("UTF-8"); o.write(0xFF); o.write(m); o.write((b.length + 2) >> 8); o.write(b.length + 2); o.write(b); return o.toByteArray(); }
+
+    public static void main(String[] a) throws Exception {
+        // arrasto: a luz mantém-se sempre que o sensor chega para isso, e à mão nunca passa de 1/20 s, a não ser que o automático já passasse
+        for (long t : new long[]{100000, 1000000, 10000000, 33000000, 100000000}) for (int iso : new int[]{50, 200, 1600, 6400}) for (int q = 0; q < 2; q++) { long[] e = Optics.trail(t, iso, 50, 6400, 20000, 8000000000L, q == 1); double want = t * (double) iso, got = e[0] * (double) e[1]; ok(e[0] <= Math.max(t, q == 1 ? 500000000L : 50000000L) * 1.001 && e[1] >= 50 && e[1] <= 6400, "arrasto fora dos limites " + e[0] + " " + e[1]); ok(got <= want * 1.02 + 20000 * 50 && (got > want * .97 || e[1] == 6400), "luz do arrasto " + got / want); }
+        // estrelas: nunca esticadas, sempre dentro do que a câmara dá, e a soma cabe em 16 bits
+        for (float level : new float[]{-1, .002f, .05f, .4f, 1}) for (long most : new long[]{400000000L, 1000000000L, 16000000000L}) for (double focal : new double[]{1500, 2900, 14000}) for (int white : new int[]{1023, 4095, 16383}) { long[] e = Optics.stars(level, 100000000L, 3200, 50, 6400, most, focal, Math.max(1, 32000 / white)); double whole = e[0] / 1e9 * e[2]; ok(e[0] <= most && e[1] >= 400 && e[1] <= 3200 && e[2] >= 1 && e[2] * white <= 65535, "estrelas " + e[0] + " " + e[1] + " " + e[2]); ok(whole * focal * 7.3e-5 < 2.7 || e[2] == 1, "estrelas esticadas " + whole * focal * 7.3e-5); }
+        ok(Optics.stars(.4f, 100000000L, 3200, 50, 6400, 16000000000L, 2900, 7)[1] < Optics.stars(.01f, 100000000L, 3200, 50, 6400, 16000000000L, 2900, 7)[1], "mais ISO no escuro");
+
+        // somar 6 fotos dá o mesmo brilho que uma, com menos grão
+        int w = 640, h = 480; RawFusion.Meta m = RawFusionTest.meta(w, h, 0, 3200); m.shading = null; Random r = new Random(5); short[] sum = new short[w * h]; short[] single = null; int stride = w + 24;
+        for (int k = 0; k < 6; k++) { short[] f = new short[stride * h]; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { double v = .05 + .3 * x / w + ((x / 40 + y / 40) % 2) * .05; f[y * stride + x] = (short) Math.max(0, Math.min(1023, Math.round(64 + 959 * (v + r.nextGaussian() * Math.sqrt(m.s * v + m.o))))); } RawFusion.sum(ShortBuffer.wrap(f), stride, w, h, sum, k == 0); if (k == 0) single = sum.clone(); }
+        RawFusion.Meta g = RawFusionTest.meta(w, h, 0, 3200); g.shading = null; g.summed(6); ok(g.white == 6 * m.white && Math.abs(g.s * 6 / m.s - 1) < 1e-5, "metadados da soma");
+        FusionTest.Mem[] o = new FusionTest.Mem[2]; double[] noise = new double[2];
+        for (int k = 0; k < 2; k++) { RawFusion.Meta q = k == 0 ? m : g; RawFusion.Linear l = RawFusion.merge(Arrays.asList(ShortBuffer.wrap(k == 0 ? single : sum)), q, NONE); ok(l.frames == 1, "uma só foto"); Develop.Look look = new Develop.Look(); look.plain = 2; look.luma = look.chroma = 0; look.stars = true; o[k] = new FusionTest.Mem(l.w, l.h); Develop.run(l, q, look, o[k], NONE); int n = 0; for (int y = 10; y < l.h - 10; y++) for (int x = 10; x < l.w - 12; x++) { double d = ((o[k].p[y * l.w + x] >> 8) & 255) - ((o[k].p[y * l.w + x + 1] >> 8) & 255); if (Math.abs(d) > 9) continue; noise[k] += d * d; n++; } noise[k] = Math.sqrt(noise[k] / n); }
+        ok(Math.abs(mean(o[0]) / mean(o[1]) - 1) < .015, "brilho da soma " + mean(o[0]) + " " + mean(o[1])); System.out.printf("soma de 6: brilho %.1f e %.1f, grão %.2f -> %.2f%n", mean(o[0]), mean(o[1]), noise[0], noise[1]); ok(noise[1] < noise[0] * .75, "grão da soma");
+
+        // série de focos: todas as posições saem com os mesmos tons, mesmo que o conteúdo mude
+        Develop.Fixed fixed = new Develop.Fixed(); double[] patch = new double[2]; for (int k = 0; k < 2; k++) { short[] f = new short[w * h]; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { double v = x < w / 2 ? .12 : k == 0 ? .5 : .02; f[y * w + x] = (short) Math.round(64 + 959 * v); } RawFusion.Meta q = RawFusionTest.meta(w, h, 0, 100); q.shading = null; RawFusion.Linear l = RawFusion.merge(Arrays.asList(ShortBuffer.wrap(f), ShortBuffer.wrap(f.clone())), q, NONE); Develop.Look look = new Develop.Look(); look.fixed = fixed; FusionTest.Mem z = new FusionTest.Mem(l.w, l.h); Develop.run(l, q, look, z, NONE); int n = 0; for (int y = l.h / 3; y < l.h * 2 / 3; y++) for (int x = l.w / 8; x < l.w / 5; x++) { patch[k] += (z.p[y * l.w + x] >> 8) & 255; n++; } patch[k] /= n; }
+        System.out.printf("série: a mesma zona sai a %.1f e %.1f%n", patch[0], patch[1]); ok(Math.abs(patch[0] - patch[1]) < 14, "tons diferentes na série");
+
+        // foto da amostra: a mesma imagem, sem sítio nem mais nada escrito
+        java.awt.image.BufferedImage im = UiTest.scene(320, 240, false); ByteArrayOutputStream j = new ByteArrayOutputStream(); javax.imageio.ImageIO.write(im, "jpg", j); byte[] plain = j.toByteArray(); ByteArrayOutputStream d = new ByteArrayOutputStream(); d.write(plain, 0, 2); d.write(seg(0xE1, "Exif\0\0GPSLatitude 41.18 N")); d.write(seg(0xE1, "http://ns.adobe.com/xap/1.0/\0xmp 41.18")); d.write(seg(0xE2, "MPF\0 41.18")); d.write(seg(0xFE, "Daniel 41.18")); d.write(seg(0xED, "Photoshop 41.18")); d.write(plain, 2, plain.length - 2); d.write("depois do fim 41.18".getBytes("UTF-8"));
+        byte[] dirty = d.toByteArray(), clean = GainMap.bare(dirty); ok(has(dirty, "41.18") && !has(clean, "41.18") && !has(clean, "Daniel") && !has(clean, "Exif"), "ficou alguma coisa"); ByteArrayOutputStream c = new ByteArrayOutputStream(); c.write(plain, 0, 2); c.write(seg(0xE2, "ICC_PROFILE\0perfil")); c.write(plain, 2, plain.length - 2); ok(has(GainMap.bare(c.toByteArray()), "ICC_PROFILE"), "perdeu o perfil de cor"); java.awt.image.BufferedImage x = javax.imageio.ImageIO.read(new ByteArrayInputStream(clean)), y = javax.imageio.ImageIO.read(new ByteArrayInputStream(plain)); ok(x.getWidth() == 320, "imagem"); for (int i = 0; i < 320; i += 7) for (int k = 0; k < 240; k += 7) ok(x.getRGB(i, k) == y.getRGB(i, k), "píxeis");
+        for (int i = 0; i < 4000; i++) { byte[] bad = dirty.clone(); int cut = r.nextInt(bad.length + 1); for (int k = 0; k < 4; k++) bad[r.nextInt(Math.min(bad.length, 400))] = (byte) r.nextInt(256); try { GainMap.bare(Arrays.copyOf(bad, cut)); } catch (IOException e) { } checks++; }
+        System.out.println("capturas: " + checks + " verificações OK");
+    }
+}

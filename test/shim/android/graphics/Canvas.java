@@ -2,6 +2,7 @@ package android.graphics;
 import java.awt.*; import java.awt.geom.*; import java.util.*;
 public class Canvas { Graphics2D g; Deque<Graphics2D> st=new ArrayDeque<>();
  public Canvas(java.awt.image.BufferedImage i){g=i.createGraphics();hints(g);}
+ public Canvas(Bitmap b){this(b.i);} public void scale(float x,float y){g.scale(x,y);}
  static void hints(Graphics2D g){g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL,RenderingHints.VALUE_STROKE_PURE);g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);}
  public int save(){st.push(g);g=(Graphics2D)g.create();return 0;} public void restore(){g.dispose();g=st.pop();}
  public void rotate(float a,float x,float y){g.rotate(Math.toRadians(a),x,y);}

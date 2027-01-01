@@ -31,6 +31,21 @@ final class BitmapImg implements Fusion.Img {
         };
     }
 
+    /** O mesmo, com as fotos em ficheiros. */
+    static Fusion.Source files(final List<java.io.File> files, final Progress progress) {
+        return new Fusion.Source() {
+            @Override public int count() { return files.size(); }
+            @Override public Fusion.Img open(int i) throws Exception {
+                Bitmap b = BitmapFactory.decodeFile(files.get(i).getPath());
+                if (b == null) throw new Exception("foto " + i + " ilegível");
+                return new BitmapImg(b);
+            }
+            @Override public void close(Fusion.Img i) { ((BitmapImg) i).b.recycle(); }
+            @Override public Fusion.Img create(int w, int h) { return new BitmapImg(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)); }
+            @Override public void progress(float p) { progress.at(p); }
+        };
+    }
+
     /** Nitidez de uma foto, a partir de uma versão reduzida. */
     static double sharpness(byte[] jpeg) {
         BitmapFactory.Options o = new BitmapFactory.Options();

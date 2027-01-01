@@ -28,6 +28,10 @@ final class Lens implements Cloneable {
     Lens video;
     /** {largura, altura, fps} que esta câmara grava. */
     final java.util.List<int[]> videoModes = new java.util.ArrayList<int[]>();
+    /** O mesmo, para câmara lenta: 120 ou 240 fps. */
+    final java.util.List<int[]> fastModes = new java.util.ArrayList<int[]>();
+    /** Grava vídeo de 10 bits (HLG). */
+    boolean tenBit;
 
     Lens forVideo(float zoomMin, float zoomMax) {
         try {
@@ -35,6 +39,13 @@ final class Lens implements Cloneable {
             l.zoomMin = zoomMin; l.zoomMax = zoomMax;
             return video = l;
         } catch (CloneNotSupportedException e) { throw new IllegalStateException(e); }
+    }
+
+    private Lens slow;
+    /** A mesma, para câmara lenta: sem passar para a lente mais aberta. */
+    Lens slow() {
+        if (slow == null) try { slow = (Lens) clone(); slow.zoomMin = Math.max(zoomMin, unit); slow.slow = slow; } catch (CloneNotSupportedException e) { throw new IllegalStateException(e); }
+        return slow;
     }
 
     boolean isMain() { return physicalId == null; }

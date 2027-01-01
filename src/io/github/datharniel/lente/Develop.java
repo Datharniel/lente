@@ -197,7 +197,11 @@ final class Develop {
     private static void chroma(final float[] l, final float[] u, final float[] v, final float[] ou, final float[] ov, final int w, final int h, final int step,
                                final byte[] grain, final int gw, final float sigmaL, final float sigmaC) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
-            if (Native.ON && Native.chroma(l, u, v, ou, ov, w, h, y0, y1, step, grain, gw, sigmaL, sigmaC)) return;
+            if (Native.ON) {   // cada faixa no seu vetor: o JNI não garante que vários threads escrevam no mesmo
+                int n = (y1 - y0) * w;
+                float[] a = new float[n], b = new float[n];
+                if (Native.chroma(l, u, v, a, b, w, h, y0, y1, step, grain, gw, sigmaL, sigmaC)) { System.arraycopy(a, 0, ou, y0 * w, n); System.arraycopy(b, 0, ov, y0 * w, n); return; }
+            }
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[y * gw + x] & 255) / 100f + 0.02f;
@@ -251,7 +255,10 @@ final class Develop {
     private static void luma(final char[] l, final char[] out, final int w, final int h, final int step, final byte[] grain, final int gw, final float sigma, final float strength,
                              final float[] weak, final int hw, final int hh) throws Exception {
         Fusion.strips(h, new Fusion.Strip() { @Override public void run(int y0, int y1) {
-            if (Native.ON && Native.luma(l, out, w, h, y0, y1, step, grain, gw, sigma * SCALE, strength, weak, hw, hh)) return;
+            if (Native.ON) {
+                char[] a = new char[(y1 - y0) * w];
+                if (Native.luma(l, a, w, h, y0, y1, step, grain, gw, sigma * SCALE, strength, weak, hw, hh)) { System.arraycopy(a, 0, out, y0 * w, a.length); return; }
+            }
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 int i = y * w + x;
                 float n = (grain[(y >> 1) * gw + (x >> 1)] & 255) / 100f + 0.01f;

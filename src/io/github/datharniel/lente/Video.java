@@ -27,20 +27,40 @@ final class Video {
 
     private Video(Context c, boolean audio) { this.c = c; this.audio = audio; }
 
+    /** O que se grava: tamanho e fps da câmara, fotos por segundo que entram no ficheiro (0 = todas) e 10 bits. */
+    static final class Plan {
+        int w, h, fps, play;
+        double capture;
+        boolean ten;
+
+        static Plan of(int[] mode, int clip, int speed, boolean ten) {
+            Plan p = new Plan();
+            p.w = mode[0]; p.h = mode[1]; p.fps = mode[2]; p.play = mode[2];
+            p.ten = ten && clip == Settings.NORMAL;
+            if (clip == Settings.SLOW) { p.play = 30; p.capture = mode[2]; }
+            if (clip == Settings.LAPSE) p.capture = mode[2] / (double) speed;
+            return p;
+        }
+    }
+
     static int bitrate(int height, int fps) {
         int base = height >= 2160 ? 45000000 : 20000000;
         return fps > 30 ? base * 3 / 2 : base;
     }
 
-    private void setup(Surface input, int[] mode, int orientation) {
+    private void setup(Surface input, Plan m, int orientation) {
         // 4K em H.265, para não ocupar o dobro; 1080p em H.264, que abre em todo o lado.
         if (audio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-        r.setVideoEncodingBitRate(bitrate(mode[1], mode[2]));
-        r.setVideoFrameRate(mode[2]);
-        r.setVideoSize(mode[0], mode[1]);
-        r.setVideoEncoder(mode[1] >= 2160 ? HEVC : MediaRecorder.VideoEncoder.H264);
+        r.setVideoEncodingBitRate((int) (bitrate(m.h, m.fps) * (m.ten ? 1.25 : 1)));
+        r.setVideoFrameRate(m.play);
+        r.setVideoSize(m.w, m.h);
+        r.setVideoEncoder(m.h >= 2160 || m.ten ? HEVC : MediaRecorder.VideoEncoder.H264);
+        if (m.capture > 0) r.setCaptureRate(m.capture);
+        if (m.ten) try {   // H.265 Main 10
+            MediaRecorder.class.getMethod("setVideoEncodingProfileLevel", int.class, int.class).invoke(r, 2, m.h >= 2160 ? 65536 : 4096);
+        } catch (Exception e) { throw new IllegalStateException("sem 10 bits", e); }
         if (audio) {
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             r.setAudioEncodingBitRate(192000);
@@ -52,7 +72,7 @@ final class Video {
     }
 
     /** Uma preparação em falso dá à superfície o tamanho certo antes de a câmara a usar. */
-    static void prime(Context c, Surface input, int[] mode) throws IOException {
+    static void prime(Context c, Surface input, Plan mode) throws IOException {
         File f = File.createTempFile("video", ".mp4", c.getCacheDir());
         Video v = new Video(c, false);
         try {
@@ -62,7 +82,7 @@ final class Video {
         } finally { v.r.release(); f.delete(); }
     }
 
-    static Video prepare(Context c, Surface input, int[] mode, int orientation, boolean audio, final Ended ended) throws IOException {
+    static Video prepare(Context c, Surface input, Plan mode, int orientation, boolean audio, final Ended ended) throws IOException {
         Video v = new Video(c, audio);
         try {
             v.setup(input, mode, orientation);

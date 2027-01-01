@@ -86,6 +86,26 @@ final class Optics {
         return new long[]{(long) (light / i), i};
     }
 
+    /** Arrasto: ISO o mais baixo possível e cada foto o mais comprida que a mão deixar. {tempo, ISO} */
+    static long[] trail(long timeNs, int iso, int isoMin, int isoMax, long timeMin, long timeMax, boolean steady) {
+        double light = iso * (timeNs / 1e9), longest = Math.min(timeMax / 1e9, steady ? 0.5 : 0.05);
+        long i = (long) Math.ceil(Math.max(isoMin, Math.min(isoMax, light / longest)));
+        return new long[]{Math.max(timeMin, Math.min(timeMax, (long) (light / i * 1e9))), i};
+    }
+
+    /**
+     * Estrelas: tão comprida quanto o céu deixa sem as esticar mais do que um píxel e meio. {tempo, ISO, fotos por grupo}:
+     * se a câmara não chegar a esse tempo, somam-se várias seguidas. level = zona mais clara de uma foto de medição feita
+     * com timeNs e iso, ou menor que 0; most = quantas se podem somar sem passar dos 16 bits.
+     */
+    static long[] stars(float level, long timeNs, int iso, int isoMin, int isoMax, long timeMax, double focal, int most) {
+        double sky = Math.max(1, Math.min(10, 1.7 / (focal * 7.3e-5))), t = Math.min(sky, timeMax / 1e9);
+        double want = level < 0 ? 1600 : 0.5 / Math.max(0.002, level) * iso * (timeNs / 1e9) / t;
+        // Um candeeiro pode rebentar: o que interessa é o céu.
+        long i = Math.round(Math.max(isoMin, Math.min(isoMax, Math.max(400, Math.min(3200, want)))));
+        return new long[]{(long) (t * 1e9), i, Math.max(1, Math.min(most, Math.round(sky / t)))};
+    }
+
     static int shots(long t) { return t <= 50000000L ? 12 : t <= 80000000L ? 10 : t <= 130000000L ? 8 : t <= 500000000L ? 6 : 4; }
 
     /**

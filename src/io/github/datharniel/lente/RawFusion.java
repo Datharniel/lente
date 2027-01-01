@@ -33,6 +33,14 @@ final class RawFusion {
         float[] distortion, intrinsic;
         /** Zoom: recorte central. */
         float zoom = 1;
+        /** Passa a descrever a soma de g fotos: é dar g vezes mais luz ao mesmo sensor. */
+        void summed(int g) {
+            if (g <= 1) return;
+            white *= g;
+            for (int i = 0; i < 4; i++) black[i] *= g;
+            s /= g; o /= g;
+        }
+
         /** Distância focal em píxeis deste RAW, aproximada. */
         float focal;
         /** Píxeis quentes já localizados; sem mapa procuram-se em cada foto, o que com estrelas não serve. */
@@ -40,6 +48,17 @@ final class RawFusion {
     }
 
     interface Progress { void at(float p); }
+
+    /** Junta mais uma foto à soma; stride em amostras. */
+    static void sum(ShortBuffer in, int stride, int w, int h, short[] o, boolean fresh) {
+        short[] row = new short[w];
+        for (int y = 0; y < h; y++) {
+            in.position(y * stride);
+            in.get(row);
+            int k = y * w;
+            if (fresh) System.arraycopy(row, 0, o, k, w); else for (int x = 0; x < w; x++) o[k + x] += row[x];
+        }
+    }
 
     /**
      * Imagem linear nas cores do sensor, já com brancos e vinhetagem: valor = (c / 65535)² · RANGE - LIFT.

@@ -24,6 +24,7 @@ final class Viewer extends View {
         /** Toca um vídeo, ou abre a foto na galeria do telemóvel. */
         void onOpen(int i);
         void onClose();
+        void onEdit(int i);
     }
 
     static final class Page {
@@ -41,7 +42,7 @@ final class Viewer extends View {
     }
 
     private static final int WHITE = 0xFFFFFFFF, GREY = 0xFFB4BBB6;
-    private static final String[] BUTTONS = {"Partilhar", "Apagar", "Galeria"};
+    private static final String[] BUTTONS = {"Partilhar", "Editar", "Apagar", "Galeria"};
 
     private final Host host;
     private final float d;
@@ -212,7 +213,7 @@ final class Viewer extends View {
 
     private float topY() { return insetTop + 30 * d; }
     private float bottomY() { return getHeight() - insetBottom - 44 * d; }
-    private float buttonX(int i) { return getWidth() / 2f + (i - 1) * Math.min(110 * d, getWidth() / 3.3f); }
+    private float buttonX(int i) { return getWidth() / 2f + (i - 1.5f) * Math.min(100 * d, getWidth() / 4.2f); }
 
     private void drawChrome(Canvas c) {
         int w = getWidth(), h = getHeight();
@@ -228,7 +229,8 @@ final class Viewer extends View {
         if (all.isEmpty()) return;
         text(c, all.get(index).title, w / 2f, y - 8 * d, 15, WHITE, medium);
         text(c, (index + 1) + " de " + all.size(), w / 2f, y + 11 * d, 12, GREY, regular);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
+            if (i == 1 && all.get(index).video) continue;
             float bx = buttonX(i), by = bottomY() - 8 * d;
             stroke(WHITE, 1.8f);
             if (i == 0) {
@@ -236,6 +238,12 @@ final class Viewer extends View {
                 c.drawLine(bx - 4.3f * d, by - 1.5f * d, bx + 3.4f * d, by - 5.5f * d, p);
                 c.drawLine(bx - 4.3f * d, by + 1.5f * d, bx + 3.4f * d, by + 5.5f * d, p);
             } else if (i == 1) {
+                c.drawLine(bx - 7 * d, by + 7 * d, bx + 5 * d, by - 5 * d, p);
+                c.drawLine(bx - 7 * d, by + 7 * d, bx - 8.5f * d, by + 8.5f * d, p);
+                tmp.reset();
+                tmp.moveTo(bx - 8.5f * d, by + 8.5f * d); tmp.lineTo(bx - 7.5f * d, by + 3 * d); tmp.lineTo(bx + 4 * d, by - 8.5f * d); tmp.lineTo(bx + 8.5f * d, by - 4 * d); tmp.lineTo(bx - 3 * d, by + 7.5f * d); tmp.close();
+                c.drawPath(tmp, p);
+            } else if (i == 2) {
                 c.drawLine(bx - 8 * d, by - 6 * d, bx + 8 * d, by - 6 * d, p);
                 c.drawLine(bx - 3 * d, by - 9 * d, bx + 3 * d, by - 9 * d, p);
                 r.set(bx - 6 * d, by - 6 * d, bx + 6 * d, by + 9 * d);
@@ -353,7 +361,7 @@ final class Viewer extends View {
         if (chrome) {
             if (y < topY() + 30 * d) { if (x < insetSide + 80 * d) host.onClose(); return; }
             if (y > bottomY() - 32 * d) {
-                for (int i = 0; i < 3; i++) if (Math.abs(x - buttonX(i)) < 46 * d && !all.isEmpty()) { if (i == 0) host.onShare(index); else if (i == 1) host.onRemove(index); else host.onOpen(index); return; }
+                for (int i = 0; i < 4; i++) if (Math.abs(x - buttonX(i)) < 44 * d && !all.isEmpty()) { if (i == 0) host.onShare(index); else if (i == 1) { if (!all.get(index).video) host.onEdit(index); } else if (i == 2) host.onRemove(index); else host.onOpen(index); return; }
                 return;
             }
         }

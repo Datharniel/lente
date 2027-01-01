@@ -103,6 +103,31 @@ final class Gallery {
         } finally { if (d != null) d.recycle(); close(in); }
     }
 
+    /** Uma cópia com os ajustes, ao lado da original. */
+    static Uri edited(Context c, Item i, Edit e) throws Exception {
+        ContentResolver r = c.getContentResolver();
+        InputStream in = r.openInputStream(i.uri);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(1 << 23);
+        try { byte[] b = new byte[1 << 16]; int n; while ((n = in.read(b)) > 0) { o.write(b, 0, n); if (o.size() > 120000000) throw new IOException("ficheiro grande demais"); } } finally { close(in); }
+        byte[] data = o.toByteArray();
+        o = null;
+        BitmapFactory.Options p = new BitmapFactory.Options();
+        p.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, p);
+        if (p.outWidth <= 0) throw new IOException("ilegível");
+        p.inJustDecodeBounds = false;
+        p.inSampleSize = (long) p.outWidth * p.outHeight > 60000000L ? 2 : 1;   // mais do que isto não cabe na memória
+        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, p);
+        if (b == null) throw new IOException("ilegível");
+        int turn = turn(c, i);
+        int[] z = e.size(b.getWidth(), b.getHeight(), turn);
+        Bitmap out = Bitmap.createBitmap(z[0], z[1], Bitmap.Config.ARGB_8888);
+        e.render(new BitmapImg(b), turn, new BitmapImg(out));
+        b.recycle();
+        String name = i.name.replaceFirst("\\.[^.]*$", "").replaceFirst("_EDITADA$", "");
+        return Saver.merged(c, out, data, 1, 0, name + "_EDITADA", 1, null);
+    }
+
     /** O RAW guardado ao lado desta foto, ou null. */
     static Uri raw(Context c, Item i) {
         int dot = i.name.lastIndexOf('.');

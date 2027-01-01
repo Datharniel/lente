@@ -55,16 +55,23 @@ static inline f4 log2v(f4 x) {
 /* Nenhuma medida que aqui chega passa disto; acima, as contas de tamanhos podiam dar a volta. */
 #define OK(x) ((x) >= 0 && (x) <= 40000)
 
-/* Um vetor do Java, com o tamanho confirmado. */
+/*
+ * Um vetor do Java. Primeiro confirmam-se os tamanhos todos (check) e só depois se agarram (hold), porque entre agarrar
+ * e largar não se pode chamar mais nada do JNI. O JNI pode entregar cópias e devolvê-las inteiras no fim: por isso cada
+ * thread escreve em vetores só dela, nunca numa parte de um vetor partilhado.
+ */
 typedef struct { JNIEnv *e; jarray a; void *p; int mode; } Pin;
-static void *pin(JNIEnv *e, Pin *k, jarray a, int64_t need, int mode) {
+static int check(JNIEnv *e, Pin *k, jarray a, int64_t need, int mode) {
     k->e = e; k->a = a; k->mode = mode; k->p = 0;
-    if (!a || need < 0 || (*e)->GetArrayLength(e, a) < need) return 0;
-    return k->p = (*e)->GetPrimitiveArrayCritical(e, a, 0);
+    return a && need >= 0 && (*e)->GetArrayLength(e, a) >= need;
+}
+static int hold(Pin *k, int n) {
+    for (int i = 0; i < n; i++) if (k[i].a && !(k[i].p = (*k[i].e)->GetPrimitiveArrayCritical(k[i].e, k[i].a, 0))) return 0;
+    return 1;
 }
 static void unpin(Pin *k, int n) { while (n-- > 0) if (k[n].p) (*k[n].e)->ReleasePrimitiveArrayCritical(k[n].e, k[n].a, k[n].p, k[n].mode); }
 
-EXPORT jint JNICALL NAME(version)(JNIEnv *e, jclass c) { return 2; }
+EXPORT jint JNICALL NAME(version)(JNIEnv *e, jclass c) { return 3; }
 
 /* ---- leitura do sensor ---- */
 
@@ -92,7 +99,8 @@ EXPORT jboolean JNICALL NAME(normal)(JNIEnv *e, jclass cls, jshortArray raw, jfl
     Pin k[4] = {{0}};
     int64_t n = (int64_t) w * rows;
     if (!OK(w) || !OK(rows) || !OK(y) || w < 4) return 0;
-    int ok = pin(e, k, raw, n, JNI_ABORT) && pin(e, k + 1, v, n, 0) && pin(e, k + 2, black, 4, JNI_ABORT) && pin(e, k + 3, scale, 4, JNI_ABORT);
+    int ok = check(e, k, raw, n, JNI_ABORT) && check(e, k + 1, v, n, 0) && check(e, k + 2, black, 4, JNI_ABORT) && check(e, k + 3, scale, 4, JNI_ABORT);
+    ok = ok && hold(k, 4);
     if (ok) normal(k[0].p, k[1].p, w, rows, y, k[2].p, k[3].p, hot);
     unpin(k, 4);
     return ok;
@@ -105,7 +113,8 @@ EXPORT jboolean JNICALL NAME(costs)(JNIEnv *e, jclass cls, jfloatArray ref, jint
     int side = 2 * r + 1;
     if (n < 4 || n > 64 || (n & 3) || r < 1 || r > 8 || x < 0 || y < 0 || x + n > rw || y + n > rh || bx < r || by < r || bx + n + r > cw || by + n + r > ch) return 0;
     Pin k[3] = {{0}};
-    int ok = pin(e, k, ref, (int64_t) rw * rh, JNI_ABORT) && pin(e, k + 1, cur, (int64_t) cw * ch, JNI_ABORT) && pin(e, k + 2, cost, side * side, 0);
+    int ok = check(e, k, ref, (int64_t) rw * rh, JNI_ABORT) && check(e, k + 1, cur, (int64_t) cw * ch, JNI_ABORT) && check(e, k + 2, cost, side * side, 0);
+    ok = ok && hold(k, 3);
     if (ok) {
         const float *a = (float *) k[0].p + (int64_t) y * rw + x, *b0 = k[1].p;
         double *o = k[2].p;
@@ -131,7 +140,8 @@ EXPORT jboolean JNICALL NAME(kernels)(JNIEnv *e, jclass cls, jfloatArray gray, j
     if (!OK(w) || !OK(h) || !OK(h0) || !OK(h1) || w < 8 || h < 8 || h1 > h || h1 <= h0) return 0;
     Pin k[4] = {{0}};
     int64_t n = (int64_t) w * (h1 - h0);
-    int ok = pin(e, k, gray, (int64_t) w * h, JNI_ABORT) && pin(e, k + 1, ja, n, 0) && pin(e, k + 2, jb, n, 0) && pin(e, k + 3, jc, n, 0);
+    int ok = check(e, k, gray, (int64_t) w * h, JNI_ABORT) && check(e, k + 1, ja, n, 0) && check(e, k + 2, jb, n, 0) && check(e, k + 3, jc, n, 0);
+    ok = ok && hold(k, 4);
     if (ok) {
         const float *g = k[0].p;
         float *ka = k[1].p, *kb = k[2].p, *kc = k[3].p, floor = sigma * sigma / 2, flat = 0.85f, inv = 1 / floor;
@@ -172,7 +182,8 @@ EXPORT jboolean JNICALL NAME(expect)(JNIEnv *e, jclass cls, jcharArray jc, jint 
     int64_t n = (int64_t) w * rows;
     if (w < 4 || rows < 1) return 0;
     Pin k[3] = {{0}};
-    int ok = pin(e, k, jc, 3 * (int64_t) w * h1, JNI_ABORT) && pin(e, k + 1, jref, 4 * n, 0) && pin(e, k + 2, jtol, 4 * n, 0);
+    int ok = check(e, k, jc, 3 * (int64_t) w * h1, JNI_ABORT) && check(e, k + 1, jref, 4 * n, 0) && check(e, k + 2, jtol, 4 * n, 0);
+    ok = ok && hold(k, 3);
     if (ok) {
         const uint16_t *s = (uint16_t *) k[0].p + 3 * (int64_t) w * h0;
         float *ref = k[1].p, *tol = k[2].p;
@@ -204,8 +215,9 @@ EXPORT jboolean JNICALL NAME(robust)(JNIEnv *e, jclass cls, jfloatArray jv, jint
     if (w < 8 || h < 1 || 2 * w > mw || y0 < 0 || rows < 4 || have < 2) return 0;
     Pin k[7] = {{0}};
     int64_t size = 4 * (int64_t) w * have + 8 * n + 2 * n;
-    int ok = pin(e, k, jv, (int64_t) mw * rows, JNI_ABORT) && pin(e, k + 1, jref, 4 * n, JNI_ABORT) && pin(e, k + 2, jtol, 4 * n, JNI_ABORT) && pin(e, k + 3, jn, 2 * (int64_t) nodes * h, JNI_ABORT)
-            && pin(e, k + 4, jcfa, 4, JNI_ABORT) && pin(e, k + 5, jwork, size, JNI_ABORT) && pin(e, k + 6, jout, n, 0);
+    int ok = check(e, k, jv, (int64_t) mw * rows, JNI_ABORT) && check(e, k + 1, jref, 4 * n, JNI_ABORT) && check(e, k + 2, jtol, 4 * n, JNI_ABORT) && check(e, k + 3, jn, 2 * (int64_t) nodes * h, JNI_ABORT)
+            && check(e, k + 4, jcfa, 4, JNI_ABORT) && check(e, k + 5, jwork, size, JNI_ABORT) && check(e, k + 6, jout, n, 0);
+    ok = ok && hold(k, 7);
     if (ok) {
         const float *v = k[0].p, *ref = k[1].p, *tol = k[2].p, *nd = k[3].p;
         const int *cf = k[4].p;
@@ -281,9 +293,10 @@ EXPORT jboolean JNICALL NAME(gather)(JNIEnv *e, jclass cls, jintArray jsize, jin
     if (w < 1 || rows < 1 || nx < w / 16 + 2 || mw < 8 || have < 4 || hw < 1 || h1 <= h0) return 0;
     int64_t nodes = (int64_t) nx * (rows / 16 + 2), hn = (int64_t) hw * (h1 - h0), n = (int64_t) w * rows;
     Pin k[11] = {{0}};
-    int ok = pin(e, k, jcfa, 4, JNI_ABORT) && pin(e, k + 1, jfx, nodes, JNI_ABORT) && pin(e, k + 2, jfy, nodes, JNI_ABORT) && pin(e, k + 3, jgx, nodes, JNI_ABORT) && pin(e, k + 4, jgy, nodes, JNI_ABORT)
-            && pin(e, k + 5, jrob, hn, JNI_ABORT) && pin(e, k + 6, ja, hn, JNI_ABORT) && pin(e, k + 7, jb, hn, JNI_ABORT) && pin(e, k + 8, jc, hn, JNI_ABORT) && pin(e, k + 9, jv, (int64_t) mw * have, JNI_ABORT)
-            && pin(e, k + 10, jacc, 8 * n, 0);
+    int ok = check(e, k, jcfa, 4, JNI_ABORT) && check(e, k + 1, jfx, nodes, JNI_ABORT) && check(e, k + 2, jfy, nodes, JNI_ABORT) && check(e, k + 3, jgx, nodes, JNI_ABORT) && check(e, k + 4, jgy, nodes, JNI_ABORT)
+            && check(e, k + 5, jrob, hn, JNI_ABORT) && check(e, k + 6, ja, hn, JNI_ABORT) && check(e, k + 7, jb, hn, JNI_ABORT) && check(e, k + 8, jc, hn, JNI_ABORT) && check(e, k + 9, jv, (int64_t) mw * have, JNI_ABORT)
+            && check(e, k + 10, jacc, 8 * n, 0);
+    ok = ok && hold(k, 11);
     if (ok) {
         const int *cf = k[0].p;
         const float *fx = k[1].p, *fy = k[2].p, *gx = k[3].p, *gy = k[4].p, *rob = k[5].p, *ka = k[6].p, *kb = k[7].p, *kc = k[8].p, *v = k[9].p;
@@ -341,7 +354,8 @@ EXPORT jboolean JNICALL NAME(luma)(JNIEnv *e, jclass cls, jcharArray jl, jcharAr
     if (!OK(w) || !OK(h) || !OK(y0) || !OK(y1) || !OK(step) || !OK(gw) || !OK(hw) || !OK(hh) || w < 8 || h < 2 || y1 > h || y0 >= y1 || step < 1 || gw < (w + 1) / 2 || hw < 1 || hh < 1) return 0;
     Pin k[4] = {{0}};
     int64_t n = (int64_t) w * h;
-    int ok = pin(e, k, jl, n, JNI_ABORT) && pin(e, k + 1, jo, n, 0) && pin(e, k + 2, jg, (int64_t) gw * ((h + 1) / 2), JNI_ABORT) && pin(e, k + 3, jweak, (int64_t) hw * hh, JNI_ABORT);
+    int ok = check(e, k, jl, n, JNI_ABORT) && check(e, k + 1, jo, (int64_t) w * (y1 - y0), 0) && check(e, k + 2, jg, (int64_t) gw * ((h + 1) / 2), JNI_ABORT) && check(e, k + 3, jweak, (int64_t) hw * hh, JNI_ABORT);
+    ok = ok && hold(k, 4);
     if (ok) {
         const uint16_t *l = k[0].p;
         uint16_t *out = k[1].p;
@@ -352,7 +366,7 @@ EXPORT jboolean JNICALL NAME(luma)(JNIEnv *e, jclass cls, jcharArray jl, jcharAr
             const uint16_t *mid = l + (int64_t) y * w, *up = y >= step ? mid - (int64_t) step * w : 0, *dn = y + step < h ? mid + (int64_t) step * w : 0;
             const uint8_t *gr = grain + (int64_t) (y >> 1) * gw;
             const float *wk = weak + (int64_t) imin(hh - 1, y >> 1) * hw;
-            uint16_t *o = out + (int64_t) y * w;
+            uint16_t *o = out + (int64_t) (y - y0) * w;
             for (int x = 0; x < w; x++) {
                 float g = gr[x >> 1] * 0.01f + 0.01f, d0 = wk[imin(hw - 1, x >> 1)];
                 float amount = strength <= 0 && d0 <= 0 ? 0 : strength + (1 - strength) * fmax1(d0, strength > 0 ? fmin1(0.8f, fmax1(0, (g - 0.45f) * 3)) : 0);
@@ -378,7 +392,8 @@ EXPORT jboolean JNICALL NAME(chroma)(JNIEnv *e, jclass cls, jfloatArray jl, jflo
     if (!OK(w) || !OK(h) || !OK(y0) || !OK(y1) || !OK(step) || !OK(gw) || w < 4 || h < 2 || y1 > h || y0 >= y1 || step < 1 || gw < w) return 0;
     Pin k[6] = {{0}};
     int64_t n = (int64_t) w * h;
-    int ok = pin(e, k, jl, n, JNI_ABORT) && pin(e, k + 1, ju, n, JNI_ABORT) && pin(e, k + 2, jv, n, JNI_ABORT) && pin(e, k + 3, jou, n, 0) && pin(e, k + 4, jov, n, 0) && pin(e, k + 5, jg, (int64_t) gw * h, JNI_ABORT);
+    int ok = check(e, k, jl, n, JNI_ABORT) && check(e, k + 1, ju, n, JNI_ABORT) && check(e, k + 2, jv, n, JNI_ABORT) && check(e, k + 3, jou, (int64_t) w * (y1 - y0), 0) && check(e, k + 4, jov, (int64_t) w * (y1 - y0), 0) && check(e, k + 5, jg, (int64_t) gw * h, JNI_ABORT);
+    ok = ok && hold(k, 6);
     if (ok) {
         const float *l = k[0].p, *u = k[1].p, *v = k[2].p;
         float *ou = k[3].p, *ov = k[4].p;
@@ -398,7 +413,7 @@ EXPORT jboolean JNICALL NAME(chroma)(JNIEnv *e, jclass cls, jfloatArray jl, jflo
                 f4 f = pick(d > all(9), all(0), wt[q] * expn(d));
                 sw += sum(f); su += sum(f * uu); sv += sum(f * vv);
             }
-            ou[i] = su / sw; ov[i] = sv / sw;
+            ou[i - (int64_t) y0 * w] = su / sw; ov[i - (int64_t) y0 * w] = sv / sw;
         }
     }
     unpin(k, 6);
@@ -432,8 +447,9 @@ EXPORT jboolean JNICALL NAME(finish)(JNIEnv *e, jclass cls, jintArray jsize, jfl
     for (int i = 0; i < 8; i++) if (!OK(sz[i])) return 0;
     if (w < 8 || h < 8 || hw < 2 || hh < 2 || hw < w / 2 || hh < h / 2 || y0 < 0 || y1 > h || y0 >= y1 || tw < 2 || th < 2) return 0;
     Pin k[8] = {{0}};
-    int ok = pin(e, k, jl, (int64_t) w * h, JNI_ABORT) && pin(e, k + 1, ju, (int64_t) hw * hh, JNI_ABORT) && pin(e, k + 2, jv, (int64_t) hw * hh, JNI_ABORT) && pin(e, k + 3, ja, (int64_t) tw * th, JNI_ABORT)
-            && pin(e, k + 4, jb, (int64_t) tw * th, JNI_ABORT) && pin(e, k + 5, jtable, 4098, JNI_ABORT) && pin(e, k + 6, jout, (int64_t) w * (y1 - y0), 0) && (!jcurve || pin(e, k + 7, jcurve, 257, JNI_ABORT));
+    int ok = check(e, k, jl, (int64_t) w * h, JNI_ABORT) && check(e, k + 1, ju, (int64_t) hw * hh, JNI_ABORT) && check(e, k + 2, jv, (int64_t) hw * hh, JNI_ABORT) && check(e, k + 3, ja, (int64_t) tw * th, JNI_ABORT)
+            && check(e, k + 4, jb, (int64_t) tw * th, JNI_ABORT) && check(e, k + 5, jtable, 4098, JNI_ABORT) && check(e, k + 6, jout, (int64_t) w * (y1 - y0), 0) && (!jcurve || check(e, k + 7, jcurve, 257, JNI_ABORT));
+    ok = ok && hold(k, 8);
     if (ok) {
         const uint16_t *l = k[0].p;
         const float *u = k[1].p, *v = k[2].p, *ta = k[3].p, *tb = k[4].p, *table = k[5].p, *curve = k[7].p, *c = f;

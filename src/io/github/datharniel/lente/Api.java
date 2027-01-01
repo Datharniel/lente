@@ -56,6 +56,35 @@ final class Api {
         return o;
     }
 
+    /** Deixa as fotos Ultra HDR acenderem o ecrã (Android 14). */
+    static void hdr(android.view.Window w, boolean on) {
+        if (android.os.Build.VERSION.SDK_INT >= 34) try { android.view.Window.class.getMethod("setColorMode", int.class).invoke(w, on ? 2 : 0); } catch (Exception e) { /* fica normal */ }
+    }
+
+    static final long HLG = 2;
+
+    /** Perfil de cor de uma saída (Android 13): 1 = normal, 2 = HLG de 10 bits. */
+    static void range(Object output, long profile) throws Exception {
+        output.getClass().getMethod("setDynamicRangeProfile", long.class).invoke(output, profile);
+    }
+
+    /** A câmara grava em 10 bits? */
+    static boolean tenBit(CameraCharacteristics c) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false;
+        int[] all = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (all != null) for (int i : all) if (i == 18) return true;
+        return false;
+    }
+
+    /** Visor normal ao mesmo tempo que a gravação em 10 bits? */
+    static boolean mixes(CameraCharacteristics c) {
+        try {
+            Object p = c.get((CameraCharacteristics.Key<Object>) field(CameraCharacteristics.class, "REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES"));
+            Set<Long> with = (Set<Long>) p.getClass().getMethod("getProfileCaptureRequestConstraints", long.class).invoke(p, HLG);
+            return with.isEmpty() || with.contains(1L);
+        } catch (Throwable t) { return false; }
+    }
+
     static void createSession(CameraDevice d, List<Object> outs,
                               CameraCaptureSession.StateCallback cb, Handler h) throws Exception {
         try {

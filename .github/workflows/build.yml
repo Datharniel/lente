@@ -5,6 +5,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y default-jdk-headless libandroid-23-java aapt dalvik-exchange zipalign apksigner fonts-roboto-unhinted
+      - run: sudo apt-get update && sudo apt-get install -y default-jdk-headless libandroid-23-java aapt dalvik-exchange zipalign apksigner fonts-roboto-unhinted clang lld libclang-rt-18-dev
       - run: ./test.sh
       - run: ./build.sh

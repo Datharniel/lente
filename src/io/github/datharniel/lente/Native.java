@@ -11,7 +11,7 @@ final class Native {
     static boolean ON;
     static {
         boolean ok = false;
-        try { System.loadLibrary("lente"); ok = version() == 2; } catch (Throwable e) { /* fica o Java */ }
+        try { System.loadLibrary("lente"); ok = version() == 3; } catch (Throwable e) { /* fica o Java */ }
         ON = ok;
     }
 
@@ -23,6 +23,7 @@ final class Native {
     static native boolean finish(int[] size, float[] f, char[] l, float[] u, float[] v, float[] a, float[] b, float[] table, float[] curve, int[] out);
     static native boolean robust(float[] v, int mw, int y0, int rows, float[] ref, float[] tol, int w, int h, float[] nodes, int[] cfa, float s, float bias, float[] work, float[] out);
     static native boolean gather(int[] size, int[] cfa, float[] fx, float[] fy, float[] gx, float[] gy, float[] robust, float[] a, float[] b, float[] c, float[] v, float[] acc);
+    /** Nestas duas, out, ou e ov são só as linhas y0 a y1. */
     static native boolean luma(char[] l, char[] out, int w, int h, int y0, int y1, int step, byte[] grain, int gw, float unit, float strength, float[] weak, int hw, int hh);
     static native boolean chroma(float[] l, float[] u, float[] v, float[] ou, float[] ov, int w, int h, int y0, int y1, int step, byte[] grain, int gw, float sigmaL, float sigmaC);
 }

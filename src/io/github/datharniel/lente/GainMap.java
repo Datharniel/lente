@@ -57,6 +57,34 @@ final class GainMap {
         return end;
     }
 
+    /**
+     * A mesma fotografia sem nada escrito nela: sem sítio, sem data, sem marca. Deita fora todos os segmentos de aplicação
+     * (menos o perfil de cor e o da Adobe, que dizem como ler as cores), os comentários e o que vier depois do fim.
+     */
+    static byte[] bare(byte[] j) throws IOException {
+        if (j.length < 4 || (j[0] & 255) != 0xFF || (j[1] & 255) != 0xD8) throw new IOException("não é JPEG");
+        ByteArrayOutputStream o = new ByteArrayOutputStream(j.length);
+        o.write(j, 0, 2);
+        int i = 2;
+        while (i + 4 <= j.length) {
+            if ((j[i] & 255) != 0xFF) throw new IOException("JPEG estragado");
+            int m = j[i + 1] & 255;
+            if (m == 0xFF) { i++; continue; }
+            int n = ((j[i + 2] & 255) << 8 | j[i + 3] & 255) + 2;
+            if (i + n > j.length) throw new IOException("JPEG cortado");
+            boolean icc = m == 0xE2 && n > 14 && j[i + 4] == 'I' && j[i + 5] == 'C' && j[i + 6] == 'C';
+            if (m < 0xE0 || m > 0xEF && m != 0xFE || icc || m == 0xEE) o.write(j, i, n);
+            i += n;
+            if (m == 0xDA) {   // a imagem, até ao marcador de fim
+                int at = i;
+                while (i + 1 < j.length && !((j[i] & 255) == 0xFF && (j[i + 1] & 255) == 0xD9)) i++;
+                o.write(j, at, Math.min(j.length, i + 2) - at);
+                return o.toByteArray();
+            }
+        }
+        throw new IOException("JPEG sem imagem");
+    }
+
     private static byte[] segment(int marker, byte[] data) throws IOException {
         if (data.length > 65533) throw new IOException("segmento grande demais");
         ByteArrayOutputStream o = new ByteArrayOutputStream();

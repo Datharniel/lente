@@ -17,7 +17,6 @@ import android.net.Uri;
 import android.os.SystemClock;
 import android.view.TextureView;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -56,12 +55,6 @@ final class PanoShoot implements SensorEventListener {
         sweep = new Sweep(info);
         hud.sweep = sweep;
         sensors.registerListener(this, sensor(sensors), 10000);
-    }
-
-    /** Restos de quando a app foi fechada a meio. */
-    static void clean(Context c) {
-        File[] all = c.getCacheDir().listFiles();
-        if (all != null) for (File f : all) if (f.getName().startsWith("pano") && f.getName().endsWith(".jpg")) f.delete();
     }
 
     @Override public void onAccuracyChanged(Sensor sensor, int a) {}
@@ -158,7 +151,7 @@ final class PanoShoot implements SensorEventListener {
             o.px = null;
             d.degrees = (int) Math.round(o.degrees);
             d.thumb = Saver.turn(Bitmap.createScaledBitmap(b, Math.max(1, o.w * 192 / o.h), 192, true), o.vertical ? 90 : 0);
-            d.uri = Saver.merged(app, b, read(shots.get(0).file), 1, info.name + "_PANO", o.vertical ? 6 : 1);
+            d.uri = Saver.merged(app, b, Saver.read(shots.get(0).file), 1, 0, info.name + "_PANO", o.vertical ? 6 : 1, null);
             d.whole = true;
             return d;
         } catch (Throwable e) {
@@ -169,8 +162,8 @@ final class PanoShoot implements SensorEventListener {
                 ExifInterface x = new ExifInterface(one.getPath());
                 x.setAttribute("Orientation", String.valueOf(info.exif));
                 x.saveAttributes();
-                byte[] data = read(one);
-                d.uri = Saver.jpeg(app, data, 1, info.name + (i < 9 ? "_0" : "_") + (i + 1));
+                byte[] data = Saver.read(one);
+                d.uri = Saver.jpeg(app, data, 1, 0, info.name + (i < 9 ? "_0" : "_") + (i + 1));
                 d.thumb = Saver.thumb(data);
             }
             return d;
@@ -196,11 +189,4 @@ final class PanoShoot implements SensorEventListener {
     }
 
     void drop() { for (Shot s : shots) s.file.delete(); }
-
-    private static byte[] read(File f) throws IOException {
-        byte[] o = new byte[(int) f.length()];
-        FileInputStream i = new FileInputStream(f);
-        try { for (int n = 0, k; n < o.length && (k = i.read(o, n, o.length - n)) > 0; ) n += k; } finally { i.close(); }
-        return o;
-    }
 }

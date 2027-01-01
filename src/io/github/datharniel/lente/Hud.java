@@ -17,6 +17,11 @@ final class Hud extends View {
         void onChip(int index);
         void onSettings();
         void onToggle(int which);
+        void onMode(int mode);
+        void onClip(int type);
+        void onVideoMode(int[] m);
+        void onSpeed(int times);
+        void onTenBit();
         void onTapFocus(float u, float v);
         void onShutter();
         void onThumb();
@@ -30,10 +35,10 @@ final class Hud extends View {
     }
 
     static final int T_TORCH = 0, T_PEAK = 1, T_LOUPE = 2, T_MEMORY = 3, T_MENU = 4, T_GRID = 5, T_LEVEL = 6,
-            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20, T_NOW = 21;
-    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Estabilizar", "Som", "Amostra RAW", "Autoatualizar", "Atualizar já"};
-    private static final int[] ITEMS = {T_GRID, T_LEVEL, T_HISTOGRAM, T_ZEBRA, T_RAW, T_TIMER, T_STABILIZE, T_SOUND, T_SAMPLE, T_UPDATE, T_NOW};
-    static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2;
+            T_HISTOGRAM = 7, T_ZEBRA = 8, T_RAW = 9, T_TIMER = 10, T_UPDATE = 11, T_MODE = 12, T_MARK = 13, T_FLIP = 14, T_VIDEO = 15, T_PAUSE = 16, T_QUALITY = 17, T_STABILIZE = 18, T_SOUND = 19, T_SAMPLE = 20, T_NOW = 21, T_ASPECT = 22, T_LOCATION = 23;
+    private static final String[] MENU = {"Grelha", "Nível", "Histograma", "Zebras", "RAW", "Temporizador", "Formato", "Localização", "Estabilizar", "Som", "Amostra RAW", "Autoatualizar", "Atualizar já"};
+    private static final int[] ITEMS = {T_GRID, T_LEVEL, T_HISTOGRAM, T_ZEBRA, T_RAW, T_TIMER, T_ASPECT, T_LOCATION, T_STABILIZE, T_SOUND, T_SAMPLE, T_UPDATE, T_NOW};
+    static final int NONE = 0, SHEET_MENU = 1, SHEET_MEMORY = 2, SHEET_MODE = 3, SHEET_CLIP = 4;
     private static final float[] SPACING = {9, 11, 16, 24, 16, 92};
     private static final int WHITE = 0xFFFFFFFF, DIM = 0xFF9AA09C, DARK = 0xFF101411;
 
@@ -55,6 +60,11 @@ final class Hud extends View {
     boolean flat;
     /** Progresso da captura (à volta do obturador) e da junção (à volta da miniatura), -1 = nada. */
     float shotProgress = -1, joinProgress = -1;
+    /** Fotos a juntar, contando as que estão à espera. */
+    int jobs;
+    /** Captura longa, que acaba com outro toque, e o que dizer entretanto. */
+    boolean running;
+    String status;
     int burst;
     /** Parado e com pouca luz: a Limpa vai usar exposições longas. */
     boolean tripod;
@@ -171,6 +181,7 @@ final class Hud extends View {
             c.drawRect(view.left, view.top, view.right, view.bottom, p);
             if (blackout < 1) { blackout = Math.max(0, blackout - 0.09f); again = true; }
         }
+        if (!s.video) drawFrame(c);
         if (s.grid) drawGrid(c);
         if (s.level) drawLevel(c);
         if (s.histogram && histogram != null) drawHistogram(c);
@@ -196,6 +207,7 @@ final class Hud extends View {
 
         if (sheet != NONE) drawSheet(c);
         if (recording) drawRecording(c);
+        if (running && status != null) pill(c, status, view.centerX(), view.top + 34 * d, 14);
         if (burst > 0) pill(c, burst == 1 ? "1 foto" : burst + " fotos", view.centerX(), view.top + 34 * d, 14);
         if (countdown > 0) {
             p.setTextAlign(Paint.Align.CENTER);
@@ -204,7 +216,7 @@ final class Hud extends View {
         if (message != null) {
             pill(c, message, view.centerX(), view.centerY(), 15);
         } else if (t < toastUntil && toast != null) {
-            pill(c, toast, view.centerX(), sheet == NONE ? view.top + (recording ? 78 : 34) * d : view.bottom - 90 * d, 14);
+            pill(c, toast, view.centerX(), sheet == NONE ? view.top + (recording || running && status != null ? 78 : 34) * d : view.bottom - 90 * d, 14);
             again = true;
         }
         if (screenFlash) { fill(0xFFFFF6EC); c.drawRect(0, 0, w, h, p); }
@@ -238,12 +250,32 @@ final class Hud extends View {
         text(c, t, x, y, sp, WHITE, medium, false);
     }
 
+    /** A parte do visor que fica na fotografia. */
+    void frame(RectF o) {
+        o.set(view);
+        float k = s.video || s.mode == Settings.PANO ? 0 : s.ratio();
+        if (k <= 0) return;
+        float w = view.width(), h = view.height();
+        if (h / w > k) { float cut = (h - w * k) / 2; o.top += cut; o.bottom -= cut; } else { float cut = (w - h / k) / 2; o.left += cut; o.right -= cut; }
+    }
+
+    private final RectF part = new RectF();
+
+    private void drawFrame(Canvas c) {
+        frame(part);
+        if (part.width() >= view.width() - 1 && part.height() >= view.height() - 1) return;
+        fill(0xB8000000);
+        if (part.top > view.top) { c.drawRect(view.left, view.top, view.right, part.top, p); c.drawRect(view.left, part.bottom, view.right, view.bottom, p); }
+        if (part.left > view.left) { c.drawRect(view.left, view.top, part.left, view.bottom, p); c.drawRect(part.right, view.top, view.right, view.bottom, p); }
+    }
+
     private void drawGrid(Canvas c) {
         stroke(0x66FFFFFF, 0.8f);
+        frame(part);
         for (int i = 1; i < 3; i++) {
-            float x = view.left + view.width() * i / 3, y = view.top + view.height() * i / 3;
-            c.drawLine(x, view.top, x, view.bottom, p);
-            c.drawLine(view.left, y, view.right, y, p);
+            float x = part.left + part.width() * i / 3, y = part.top + part.height() * i / 3;
+            c.drawLine(x, part.top, x, part.bottom, p);
+            c.drawLine(part.left, y, part.right, y, p);
         }
     }
 
@@ -312,6 +344,7 @@ final class Hud extends View {
         c.drawRoundRect(r, 17 * d, 17 * d, p);
         p.setTextAlign(Paint.Align.CENTER);
         text(c, l, x, y - (audio >= 0 ? 2 * d : 0), 16, WHITE, medium, false);
+        if (s.clip == Settings.LAPSE) pill(c, "dá " + Optics.comma(recordedMs / 1000f / s.speed, 1) + " s de vídeo", x, y + 42 * d, 13);
         if (audio >= 0) {
             fill(0x59FFFFFF);
             r.set(x - 32 * d, y + 9 * d, x + 32 * d, y + 11.5f * d);
@@ -325,11 +358,48 @@ final class Hud extends View {
     // ---- painéis ----
 
     private int tiles() {
+        if (sheet == SHEET_MODE) return Settings.ORDER.length;
+        if (sheet == SHEET_CLIP) return clips().size();
         return sheet == SHEET_MENU ? MENU.length : s.memories.size() + (s.memories.size() < Settings.MAX_MEMORIES ? 1 : 0);
     }
 
+    /** Um botão do painel do vídeo. */
+    private static final class Clip { String label, sub; boolean on; int type = -1, speed; int[] mode; boolean ten; }
+
+    private java.util.List<Clip> clips() {
+        java.util.List<Clip> all = new java.util.ArrayList<Clip>();
+        for (int i = 0; i < 3; i++) {
+            if (i == Settings.SLOW && !s.canSlow()) continue;
+            Clip k = new Clip();
+            k.type = i; k.on = s.clip == i;
+            k.label = i == 0 ? "Normal" : i == 1 ? "Lenta" : "Time-lapse";
+            k.sub = i == 0 ? "com som" : i == 1 ? "câmara lenta" : "acelerado";
+            all.add(k);
+        }
+        while (all.size() % 3 != 0) all.add(new Clip());
+        int[] now = s.videoMode();
+        if (s.clip == Settings.LAPSE) for (int v : Settings.SPEEDS) {
+            Clip k = new Clip();
+            k.speed = v; k.on = s.speed == v; k.label = v + "×";
+            k.sub = v < 60 ? v + " s num segundo" : v / 60 + " min num segundo";
+            all.add(k);
+        }
+        int seen = 0;
+        if (s.lens != null) for (int[] m : s.clip == Settings.SLOW ? s.lens.fastModes : s.lens.videoModes) {
+            if (s.clip == Settings.LAPSE && (m[2] != 30 || seen == m[1])) continue;
+            seen = m[1];
+            Clip k = new Clip();
+            k.mode = m; k.on = now != null && now[1] == m[1] && now[2] == m[2];
+            k.label = s.clip == Settings.LAPSE ? (m[1] >= 2160 ? "4K" : m[1] + "p") : Settings.videoLabel(m);
+            k.sub = s.clip == Settings.SLOW ? m[2] / 30 + "× mais lento" : s.clip == Settings.LAPSE ? "tamanho" : m[2] == 24 ? "cinema" : m[2] == 60 ? "fluido" : "normal";
+            all.add(k);
+        }
+        if (s.clip == Settings.NORMAL && s.lens != null && s.lens.tenBit) { Clip k = new Clip(); k.ten = true; k.on = s.tenBit; k.label = "10 bits"; k.sub = "HDR (HLG)"; all.add(k); }
+        return all;
+    }
+
     private void tile(int i, RectF o) {
-        float w = (getWidth() - 56 * d) / 3, h = 74 * d, x = 20 * d + (i % 3) * (w + 8 * d), y = view.top + 18 * d + (i / 3) * (h + 8 * d);
+        float w = (getWidth() - 56 * d) / 3, h = (sheet == SHEET_CLIP ? 62 : 74) * d, x = 20 * d + (i % 3) * (w + 8 * d), y = view.top + 18 * d + (i / 3) * (h + 8 * d);
         o.set(x, y, x + w, y + h);
     }
 
@@ -340,17 +410,34 @@ final class Hud extends View {
         fill(0xF2161B18);
         c.drawRoundRect(r, 24 * d, 24 * d, p);
         p.setTextAlign(Paint.Align.CENTER);
-        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, s.stabilize, s.sound, false, autoUpdate, update != null};
+        boolean[] on = {s.grid, s.level, s.histogram, s.zebra, s.raw, s.timer > 0, s.aspect > 0, s.location, s.stabilize, s.sound, false, autoUpdate, update != null};
+        java.util.List<Clip> clips = sheet == SHEET_CLIP ? clips() : null;
         for (int i = 0; i < n; i++) {
             tile(i, r);
             float x = r.centerX(), y = r.centerY(), w = r.width() - 12 * d;
-            if (sheet == SHEET_MENU) {
+            if (clips != null) {
+                Clip k = clips.get(i);
+                if (k.label == null) continue;
+                fill(k.on ? accent : 0xFF2A302C);
+                c.drawRoundRect(r, 18 * d, 18 * d, p);
+                text(c, k.label, x, y - 9 * d, 15, k.on ? DARK : WHITE, medium, false);
+                text(c, fit(k.sub, 11, w), x, y + 12 * d, 11, k.on ? 0xFF3A423D : 0xFFB4BBB6, regular, false);
+            } else if (sheet == SHEET_MODE) {
+                int m = Settings.ORDER[i];
+                boolean here = m == s.mode, can = s.modeProblem(m) == null;
+                fill(here ? accent : 0xFF2A302C);
+                c.drawRoundRect(r, 18 * d, 18 * d, p);
+                int col = here ? DARK : can ? WHITE : 0xFF6F7772;
+                modeIcon(c, m, x, y - 11 * d, col);
+                p.setTextAlign(Paint.Align.CENTER);
+                text(c, Settings.MODES[m], x, y + 20 * d, 12.5f, col, medium, false);
+            } else if (sheet == SHEET_MENU) {
                 fill(on[i] ? accent : 0xFF2A302C);
                 c.drawRoundRect(r, 18 * d, 18 * d, p);
                 int col = on[i] ? DARK : WHITE;
                 icon(c, menuItem(i), x, y - 11 * d, col);
                 p.setTextAlign(Paint.Align.CENTER);
-                String l = i == 5 && s.timer > 0 ? "Tempo " + s.timer + " s" : ITEMS[i] == T_NOW && update != null ? "Instalar " + update : MENU[i];
+                String l = ITEMS[i] == T_TIMER && s.timer > 0 ? "Tempo " + s.timer + " s" : ITEMS[i] == T_ASPECT ? "Formato " + Settings.ASPECTS[s.aspect] : ITEMS[i] == T_NOW && update != null ? "Instalar " + update : MENU[i];
                 text(c, l, x, y + 20 * d, 12.5f, col, medium, false);
             } else if (i < s.memories.size()) {
                 fill(0xFF2A302C);
@@ -558,33 +645,96 @@ final class Hud extends View {
                 c.drawLine(x + 5 * u, y - 1 * u, x, y + 4 * u, p);
                 c.drawLine(x - 8 * u, y + 9 * u, x + 8 * u, y + 9 * u, p);
                 break;
-            case T_MODE:
-                if (s.mode == Settings.PHOTO) {
-                    r.set(x - 9 * u, y - 7 * u, x + 9 * u, y + 7 * u);
-                    c.drawRoundRect(r, 3 * u, 3 * u, p);
-                } else if (s.mode == Settings.CLEAN) {
-                    r.set(x - 9 * u, y - 4 * u, x + 4 * u, y + 7 * u);
-                    c.drawRoundRect(r, 2.5f * u, 2.5f * u, p);
-                    c.drawLine(x - 4 * u, y - 7.5f * u, x + 6 * u, y - 7.5f * u, p);
-                    c.drawLine(x + 7.8f * u, y - 5.5f * u, x + 7.8f * u, y + 3 * u, p);
-                } else if (s.mode == Settings.PANO) {
-                    tmp.reset();
-                    for (int i = 0; i <= 10; i++) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; if (i == 0) tmp.moveTo(x - 10.5f * u, y - 6.5f * u); else tmp.lineTo(x + t * 10.5f * u, y + (q - 6.5f) * u); }
-                    for (int i = 10; i >= 0; i--) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; tmp.lineTo(x + t * 10.5f * u, y + (6.5f - q) * u); }
-                    tmp.close();
-                    c.drawPath(tmp, p);
-                } else for (int i = -1; i <= 1; i++) {
-                    tmp.reset();
-                    tmp.moveTo(x - 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f - 4.5f) * u);
-                    tmp.lineTo(x + 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f + 4.5f) * u); tmp.close();
-                    c.drawPath(tmp, p);
-                }
+            case T_MODE: modeIcon(c, s.mode, x, y, color); break;
+            case T_ASPECT: {
+                float k = s.ratio() == 0 ? 4 / 3f : s.ratio(), a = k > 1.5f ? 9.5f : 8, b = a / k;
+                r.set(x - a * u, y - b * u, x + a * u, y + b * u);
+                c.drawRoundRect(r, 2 * u, 2 * u, p);
+                break;
+            }
+            case T_LOCATION:
+                tmp.reset();
+                tmp.moveTo(x, y + 9.5f * u); tmp.lineTo(x - 5.6f * u, y + 0.6f * u);
+                tmp.moveTo(x, y + 9.5f * u); tmp.lineTo(x + 5.6f * u, y + 0.6f * u);
+                c.drawPath(tmp, p);
+                r.set(x - 6.6f * u, y - 9.6f * u, x + 6.6f * u, y + 3.6f * u);
+                c.drawArc(r, 148, 244, false, p);
+                c.drawCircle(x, y - 3 * u, 2.2f * u, p);
                 break;
             default:
                 c.drawCircle(x, y + 1 * u, 9 * u, p);
                 c.drawLine(x, y + 1 * u, x, y - 4 * u, p);
                 c.drawLine(x - 3 * u, y - 11.5f * u, x + 3 * u, y - 11.5f * u, p);
         }
+    }
+
+    private void modeIcon(Canvas c, int mode, float x, float y, int color) {
+        float u = d;
+        stroke(color, 1.8f);
+        switch (mode) {
+            case Settings.PHOTO:
+                r.set(x - 9 * u, y - 7 * u, x + 9 * u, y + 7 * u);
+                c.drawRoundRect(r, 3 * u, 3 * u, p);
+                break;
+            case Settings.CLEAN:
+                r.set(x - 9 * u, y - 4 * u, x + 4 * u, y + 7 * u);
+                c.drawRoundRect(r, 2.5f * u, 2.5f * u, p);
+                c.drawLine(x - 4 * u, y - 7.5f * u, x + 6 * u, y - 7.5f * u, p);
+                c.drawLine(x + 7.8f * u, y - 5.5f * u, x + 7.8f * u, y + 3 * u, p);
+                break;
+            case Settings.PANO:
+                tmp.reset();
+                for (int i = 0; i <= 10; i++) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; if (i == 0) tmp.moveTo(x - 10.5f * u, y - 6.5f * u); else tmp.lineTo(x + t * 10.5f * u, y + (q - 6.5f) * u); }
+                for (int i = 10; i >= 0; i--) { float t = i / 5f - 1, q = (1 - t * t) * 2.6f; tmp.lineTo(x + t * 10.5f * u, y + (6.5f - q) * u); }
+                tmp.close();
+                c.drawPath(tmp, p);
+                break;
+            case Settings.TRAIL:   // água a correr
+                for (int j = -1; j <= 1; j++) {
+                    tmp.reset();
+                    for (int i = 0; i <= 16; i++) { float t = i / 8f - 1, q = (float) Math.sin(t * Math.PI * 1.5 + j * 0.5) * 2.2f; if (i == 0) tmp.moveTo(x - 10 * u, y + (j * 5.5f + q) * u); else tmp.lineTo(x + t * 10 * u, y + (j * 5.5f + q) * u); }
+                    c.drawPath(tmp, p);
+                }
+                break;
+            case Settings.STARS:
+                star(c, x - 2.5f * u, y + 1.5f * u, 8 * u);
+                star(c, x + 7.5f * u, y - 6.5f * u, 3.6f * u);
+                break;
+            case Settings.PORTRAIT:
+                c.drawCircle(x, y - 4 * u, 4.4f * u, p);
+                r.set(x - 8.5f * u, y + 3 * u, x + 8.5f * u, y + 20 * u);
+                c.drawArc(r, 190, 160, false, p);
+                break;
+            default:
+                for (int i = -1; i <= 1; i++) {
+                    tmp.reset();
+                    tmp.moveTo(x - 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f - 4.5f) * u);
+                    tmp.lineTo(x + 9 * u, y + i * 4.5f * u); tmp.lineTo(x, y + (i * 4.5f + 4.5f) * u); tmp.close();
+                    c.drawPath(tmp, p);
+                }
+        }
+    }
+
+    private void star(Canvas c, float x, float y, float s) {
+        tmp.reset();
+        for (int i = 0; i < 8; i++) { double a = i * Math.PI / 4 - Math.PI / 2, k = i % 2 == 0 ? s : s * 0.36; float px = x + (float) (Math.cos(a) * k), py = y + (float) (Math.sin(a) * k); if (i == 0) tmp.moveTo(px, py); else tmp.lineTo(px, py); }
+        tmp.close();
+        c.drawPath(tmp, p);
+    }
+
+    /** Ícone para os atalhos do ecrã inicial: which = um T_, ou -1 - modo. */
+    Bitmap shortcut(int which) {
+        int n = 192;
+        Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        fill(0xFF1C211E);
+        c.drawRect(0, 0, n, n, p);
+        c.save();
+        float k = n / (64 * d);
+        c.scale(k, k);
+        if (which == T_MEMORY) flower(c, 32 * d, 32 * d, accent, 0xFF1C211E); else if (which < 0) modeIcon(c, -1 - which, 32 * d, 32 * d, accent); else icon(c, which, 32 * d, 32 * d, accent);
+        c.restore();
+        return b;
     }
 
     private void flower(Canvas c, float x, float y, int color, int hole) {
@@ -701,19 +851,19 @@ final class Hud extends View {
         stroke(WHITE, 3.5f);
         c.drawCircle(cx, y, 36 * d, p);
         fill(busy ? 0xFF8A908C : s.video ? RED : WHITE);
-        if (recording || sweep != null) {
-            if (sweep != null) fill(accent);
+        if (recording || sweep != null || running) {
+            if (!recording) fill(accent);
             r.set(cx - 14 * d, y - 14 * d, cx + 14 * d, y + 14 * d);
             c.drawRoundRect(r, 6 * d, 6 * d, p);
         } else c.drawCircle(cx, y, (pressed == Z_SHUTTER ? 26 : 29.5f) * d, p);
-        if (s.timer > 0 && !recording && sweep == null) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", cx, y, 15, s.video ? WHITE : DARK, medium, true); }
+        if (s.timer > 0 && !recording && sweep == null && !running) { p.setTextAlign(Paint.Align.CENTER); text(c, s.timer + " s", cx, y, 15, s.video ? WHITE : DARK, medium, true); }
         if (shotProgress >= 0) {
             stroke(accent, 5);
             r.set(cx - 36 * d, y - 36 * d, cx + 36 * d, y + 36 * d);
             c.drawArc(r, -90, 360 * shotProgress, false, p);
         }
 
-        if (sweep != null) return;
+        if (sweep != null || running) return;
         float tx = thumbX(), rad = 23 * d;
         if (recording) {
             fill(0xFF1C211E);
@@ -738,6 +888,12 @@ final class Hud extends View {
             stroke(accent, 3);
             r.set(tx - rad - 4 * d, y - rad - 4 * d, tx + rad + 4 * d, y + rad + 4 * d);
             c.drawArc(r, -90, 360 * joinProgress, false, p);
+            if (jobs > 1) {
+                fill(accent);
+                c.drawCircle(tx + 18 * d, y - 18 * d, 9.5f * d, p);
+                p.setTextAlign(Paint.Align.CENTER);
+                text(c, String.valueOf(jobs), tx + 18 * d, y - 18 * d, 12, DARK, medium, true);
+            }
         }
 
         fill(0xFF1C211E);
@@ -753,13 +909,14 @@ final class Hud extends View {
 
         float rx = modeX();
         if (s.video) {
-            int[] m = s.videoMode();
+            String[] m = s.videoButton();
             if (m == null) return;
-            fill(0xFF1C211E);
+            boolean special = s.clip != Settings.NORMAL || sheet == SHEET_CLIP;
+            fill(special ? accent : 0xFF1C211E);
             c.drawCircle(rx, y, rad, p);
             c.save(); c.rotate(angle, rx, y);
-            text(c, m[1] >= 2160 ? "4K" : String.valueOf(m[1]), rx, y - 6 * d, 13, WHITE, medium, false);
-            text(c, m[2] + " fps", rx, y + 8 * d, 10.5f, 0xFFB4BBB6, medium, false);
+            text(c, m[0], rx, y - 6 * d, 13, special ? DARK : WHITE, medium, false);
+            text(c, m[1], rx, y + 8 * d, 10.5f, special ? 0xFF3A423D : 0xFFB4BBB6, medium, false);
             c.restore();
             return;
         }
@@ -818,7 +975,7 @@ final class Hud extends View {
             case MotionEvent.ACTION_DOWN:
                 downX = lastX = x; downY = y; moved = pinched = false;
                 pressed = zone(x, y);
-                if (sweep != null && pressed != Z_SHUTTER) { pressed = Z_NONE; return true; }
+                if ((sweep != null || running) && pressed != Z_SHUTTER) { pressed = Z_NONE; return true; }
                 if (pressed == Z_DIAL && s.lens != null) { dragPos = s.pos(s.tab); lastTick = tick(); }
                 bursting = false;
                 if (pressed == Z_SHUTTER && !s.video && s.mode == Settings.PHOTO && countdown == 0) postDelayed(longPress, 380);
@@ -879,11 +1036,18 @@ final class Hud extends View {
             int i = tileAt(x, y);
             if (i < 0) sheet = NONE;
             else if (sheet == SHEET_MENU) host.onToggle(menuItem(i));
+            else if (sheet == SHEET_MODE) { sheet = NONE; host.onMode(Settings.ORDER[i]); }
+            else if (sheet == SHEET_CLIP) {
+                Clip k = clips().get(i);
+                if (k.type >= 0) host.onClip(k.type); else if (k.mode != null) host.onVideoMode(k.mode); else if (k.speed > 0) host.onSpeed(k.speed); else if (k.ten) host.onTenBit();
+            }
             else if (i < s.memories.size()) { sheet = NONE; host.onMemory(i); }
             else { sheet = NONE; host.onSaveMemory(); }
             return;
         }
         if (z == Z_VIEW) {
+            frame(part);
+            if (x < part.left || x > part.right || y < part.top || y > part.bottom) return;
             float k = s.appCrop() * (s.loupe ? Settings.LOUPE : 1);
             float u = 0.5f + ((x - view.left) / view.width() - 0.5f) / k;
             float v = 0.5f + ((y - view.top) / view.height() - 0.5f) / k;
@@ -913,6 +1077,6 @@ final class Hud extends View {
         if (near(x, y, videoX(), shutterY, 30)) host.onToggle(T_VIDEO);
         else if (s.hasFront() && near(x, y, flipX(), shutterY, 32)) host.onToggle(T_FLIP);
         else if (near(x, y, thumbX(), shutterY, 29)) host.onThumb();
-        else if (near(x, y, modeX(), shutterY, 34)) host.onToggle(s.video ? T_QUALITY : T_MODE);
+        else if (near(x, y, modeX(), shutterY, 34)) { int open = s.video ? SHEET_CLIP : SHEET_MODE; sheet = sheet == open ? NONE : open; host.onTick(); }
     }
 }

@@ -47,33 +47,73 @@ final class Settings {
     /** Modo de vídeo. */
     boolean video, stabilize = true, sound = true;
     int videoHeight = 2160, fps = 30;
+    static final int NORMAL = 0, SLOW = 1, LAPSE = 2;
+    static final int[] SPEEDS = {5, 15, 30, 60, 120};
+    /** Tipo de vídeo, e quantas vezes mais depressa passa o time-lapse. */
+    int clip, speed = 30, fastHeight = 1080, fastFps = 120;
+    boolean tenBit;
+
+    /** Formato das fotos: 0 = 4:3, 1 = 16:9, 2 = quadrado. */
+    int aspect;
+    boolean location;
+    static final String[] ASPECTS = {"4:3", "16:9", "1:1"};
+    /** Lado comprido a dividir pelo curto; 0 = a foto inteira. */
+    float ratio() { return aspect == 1 ? 16 / 9f : aspect == 2 ? 1 : 0; }
+
+    boolean canSlow() { return lens != null && !lens.fastModes.isEmpty(); }
+    /** Este vídeo leva som? */
+    boolean withSound() { return sound && clip == NORMAL; }
 
     void setVideo(boolean on) {
         if (video == on) return;
         video = on;
+        refill(front || clip == SLOW);
+    }
+
+    /** Vídeo normal, lento ou acelerado. */
+    void setClip(int to) {
+        if (to == SLOW && !canSlow()) return;
+        boolean slow = clip == SLOW;
+        clip = to;
+        if (video && slow != (clip == SLOW)) refill(true);
+        timeNs = Math.max(lens.timeMin, Math.min(timeMax(), timeNs));
+    }
+
+    /** Outra lista de lentes. Quando as posições mudam, mantém-se a mesma ampliação e não a mesma posição. */
+    private void refill(boolean moved) {
         String label = chip >= 0 && chip < chips.size() ? chips.get(chip).label : "";
+        if (moved) chip = -1;
         fill();
-        // As selfies têm chips diferentes em foto e em vídeo: mantém-se a mesma ampliação, e não a mesma posição.
-        if (front) { chip = -1; choose(); for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(label)) select(i); }
+        if (moved) for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(label)) select(i);
     }
 
     /** O modo de vídeo escolhido, ou o mais parecido que a câmara tenha. */
     int[] videoMode() {
+        if (clip == SLOW && canSlow()) {
+            int[] pick = lens.fastModes.get(0);
+            for (int[] m : lens.fastModes) if (m[1] == fastHeight && m[2] == fastFps) pick = m;
+            return pick;
+        }
         int[] best = null;
         int score = Integer.MAX_VALUE;
         if (lens != null) for (int[] m : lens.videoModes) {
-            int k = (m[1] == videoHeight ? 0 : 1000) + Math.abs(m[2] - fps);
+            int k = (m[1] == videoHeight ? 0 : 1000) + Math.abs(m[2] - (clip == LAPSE ? 30 : fps));
             if (k < score) { score = k; best = m; }
         }
         return best;
     }
 
-    void nextVideoMode() {
-        int[] now = videoMode();
-        if (now == null) return;
-        int[] n = lens.videoModes.get((lens.videoModes.indexOf(now) + 1) % lens.videoModes.size());
-        videoHeight = n[1]; fps = n[2];
+    void setVideoMode(int[] m) {
+        if (clip == SLOW) { fastHeight = m[1]; fastFps = m[2]; } else { videoHeight = m[1]; if (clip == NORMAL) fps = m[2]; }
         timeNs = Math.max(lens.timeMin, Math.min(timeMax(), timeNs));
+    }
+
+    /** O botão da qualidade, em duas linhas. */
+    String[] videoButton() {
+        int[] m = videoMode();
+        if (m == null) return null;
+        String size = m[1] >= 2160 ? "4K" : String.valueOf(m[1]);
+        return clip == SLOW ? new String[]{"Lenta", m[2] + " fps"} : clip == LAPSE ? new String[]{speed + "×", size} : new String[]{size, m[2] + " fps"};
     }
 
     static String videoLabel(int[] m) { return m == null ? "" : (m[1] >= 2160 ? "4K" : m[1] + "p") + " " + m[2]; }
@@ -84,9 +124,22 @@ final class Settings {
         return m == null ? lens.timeMax : Math.max(lens.timeMin + 1, Math.min(lens.timeMax, 1000000000L / m[2]));
     }
 
-    static final int PHOTO = 0, CLEAN = 1, STACK = 2, PANO = 3;
-    static final String[] MODES = {"Foto", "Limpa", "Pilha", "Pano"};
+    static final int PHOTO = 0, CLEAN = 1, STACK = 2, PANO = 3, TRAIL = 4, STARS = 5, PORTRAIT = 6;
+    static final String[] MODES = {"Foto", "Limpa", "Pilha", "Pano", "Arrasto", "Estrelas", "Retrato"};
+    /** Ordem em que aparecem no painel. */
+    static final int[] ORDER = {PHOTO, PORTRAIT, CLEAN, PANO, STACK, TRAIL, STARS};
+    /** Modos que juntam fotos do sensor, quando a lente as dá. */
+    boolean wantsRaw() { return mode == CLEAN || mode == STACK || mode == STARS || mode == PORTRAIT; }
     int mode = PHOTO;
+
+    /** Porque é que este modo não dá nesta lente, ou null se der. */
+    String modeProblem(int m) {
+        if (lens == null) return null;
+        if (m == STACK && lens.minFocus <= 0) return "Esta lente tem foco fixo: a pilha não funciona";
+        if (m == STARS && !(lens.raw && lens.manualExposure)) return "Esta lente não dá RAW, e as estrelas precisam dele";
+        if (m == STARS && lens.timeMax < 400000000L) return "Esta lente não faz exposições longas";
+        return null;
+    }
     /** Limites marcados para a pilha, -1 = por marcar. */
     float stackA = -1, stackB = -1;
     static final int MAX_STACK = 15, MAX_MEMORIES = 9;
@@ -158,6 +211,15 @@ final class Settings {
         for (Lens l : lenses) if (l.isMain()) v = l.video;
         if (v == null) return;
         Lens macro = Lens.bestMacro(lenses);
+        if (clip == SLOW && v.fastModes.isEmpty()) clip = NORMAL;
+        if (clip == SLOW) {   // só a câmara principal filma tão depressa, e sem passar para as outras
+            v = v.slow();
+            if (macro != null && macro.isMain()) chips.add(new Chip("macro", v, Math.min(2, v.zoomMax), true));
+            chips.add(new Chip(front ? Optics.zoomLabel(v.unit) : "1", v, v.unit, false));
+            if (v.zoomMax >= 2) chips.add(new Chip("2", v, 2, false));
+            choose();
+            return;
+        }
         if (macro != null) chips.add(macro.isMain() ? new Chip("macro", v, Math.min(2, v.zoomMax), true) : new Chip("macro", macro.video, macro.ratio, true));
         boolean tele = false;
         for (Lens l : lenses) if (l.ratio > 2.6f) tele = true;
@@ -178,7 +240,7 @@ final class Settings {
         if (chip < 0 || chip >= chips.size()) {
             for (int i = 0; i < chips.size(); i++) {
                 Chip c = chips.get(i);
-                if (front ? c.lens.front : !c.macro && c.lens.isMain() && c.label.equals("1")) { select(i); break; }
+                if (front ? c.lens.front : !c.macro && c.lens.isMain() && c.label.equals("1")) { select(i); return; }
             }
         } else select(chip);
     }
@@ -229,7 +291,7 @@ final class Settings {
 
     String save() {
         Chip c = chips.get(chip);
-        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front + ";" + video;
+        return c.label + ";" + focusAuto + ";" + focusPos + ";" + zoom + ";" + expAuto + ";" + timeNs + ";" + iso + ";" + ev + ";" + wb + ";" + mode + ";" + front + ";" + video + ";" + clip;
     }
 
     boolean restore(String data) {
@@ -238,7 +300,10 @@ final class Settings {
             int to = -1;
             boolean f = v.length > 10 && Boolean.parseBoolean(v[10]);
             boolean was = front, wasVideo = video;
-            setVideo(v.length > 11 && Boolean.parseBoolean(v[11]));
+            int c = v.length > 12 ? Math.max(0, Math.min(2, Integer.parseInt(v[12]))) : NORMAL;
+            boolean vid = v.length > 11 && Boolean.parseBoolean(v[11]);
+            if (vid && video) setClip(c); else if (vid) clip = c;
+            setVideo(vid);
             if (f != front && !flip()) { setVideo(wasVideo); return false; }
             for (int i = 0; i < chips.size(); i++) if (chips.get(i).label.equals(v[0])) to = i;
             if (to < 0 && front && v[0].equals(",5")) to = 0;   // memória de uma selfie a ,5, da 1.6.0
@@ -289,6 +354,7 @@ final class Settings {
 
     boolean enabled(int p) {
         if (lens == null) return false;
+        if (video && clip == SLOW && (p == FOCUS || p == TIME || p == ISO)) return false;   // a 120 fps manda o automático
         if (p == FOCUS) return lens.minFocus > 0;
         if (p == ZOOM) return lens.zoomMax > lens.zoomMin * 1.01f;
         if (p == TIME || p == ISO) return lens.manualExposure;

@@ -31,9 +31,10 @@ final class Saver {
 
     static String name() { return "LENTE_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ROOT).format(new Date()); }
 
-    static Uri jpeg(Context c, byte[] data, float crop, String name) throws IOException {
-        if (crop > 1.01f) {
-            try { data = crop(c, data, crop); } catch (Throwable t) { /* fica a foto inteira, não se perde nada */ }
+    /** ratio = lado comprido a dividir pelo curto, ou 0 para a foto inteira. */
+    static Uri jpeg(Context c, byte[] data, float crop, float ratio, String name) throws IOException {
+        if (crop > 1.01f || ratio > 0) {
+            try { data = crop(c, data, crop, ratio); } catch (Throwable t) { /* fica a foto inteira, não se perde nada */ }
         }
         return write(c, name + ".jpg", "image/jpeg", data, null, null, null, 0);
     }
@@ -60,6 +61,8 @@ final class Saver {
             if (data != null) o.write(data);
             else {
                 DngCreator dng = new DngCreator(ch, result);
+                android.location.Location place = result.get(CaptureResult.JPEG_GPS_LOCATION);
+                if (place != null) dng.setLocation(place);
                 try { dng.setOrientation(orientation); dng.writeImage(o, raw); } finally { dng.close(); }
             }
             o.close();
@@ -79,7 +82,7 @@ final class Saver {
     static Uri linearDng(Context c, RawFusion.Linear l, RawFusion.Meta m, int exif, String name) throws IOException {
         ContentResolver r = c.getContentResolver();
         ContentValues v = new ContentValues();
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name + "_LIMPA.dng");
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name + ".dng");
         v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
         v.put("relative_path", "DCIM/Lente");
         v.put("is_pending", 1);
@@ -103,34 +106,73 @@ final class Saver {
 
     private static final String[] TAGS = {"Orientation", "DateTime", "DateTimeOriginal", "Make", "Model", "FNumber", "ExposureTime",
             "ISOSpeedRatings", "FocalLength", "WhiteBalance", "Flash", "SubSecTime",
-            "SubSecTimeOriginal", "SubSecTimeDigitized", "DateTimeDigitized"};
+            "SubSecTimeOriginal", "SubSecTimeDigitized", "DateTimeDigitized",
+            // Só existem se a pessoa ligou a localização.
+            "GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef", "GPSAltitude", "GPSAltitudeRef", "GPSTimeStamp", "GPSDateStamp", "GPSProcessingMethod"};
 
     /** Recorte central sem ampliar: os píxeis que ficam são os que o sensor viu. */
-    private static byte[] crop(Context c, byte[] data, float k) throws IOException {
+    private static byte[] crop(Context c, byte[] data, float k, float ratio) throws IOException {
         BitmapRegionDecoder dec = BitmapRegionDecoder.newInstance(data, 0, data.length, false);
         int w = dec.getWidth(), h = dec.getHeight();
-        Bitmap b = dec.decodeRegion(centre(w, h, k), null);
+        Bitmap b = dec.decodeRegion(centre(w, h, k, ratio), null);
         dec.recycle();
         return encode(c, b, data, 0);
     }
 
-    private static Rect centre(int w, int h, float k) {
-        int cw = Math.round(w / k), ch = Math.round(h / k);
-        return new Rect((w - cw) / 2, (h - ch) / 2, (w - cw) / 2 + cw, (h - ch) / 2 + ch);
-    }
+    private static Rect centre(int w, int h, float k, float ratio) { int[] r = Edit.centre(w, h, k, ratio); return new Rect(r[0], r[1], r[2], r[3]); }
 
     /** Resultado de várias fotos, com os dados EXIF de uma delas. */
-    static Uri merged(Context c, Bitmap b, byte[] original, float crop, String name) throws IOException { return merged(c, b, original, crop, name, 0); }
+    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name) throws IOException { return merged(c, b, original, crop, ratio, name, 0, null); }
 
-    /** orientation: rotação EXIF a escrever, ou 0 para manter a do original. */
-    static Uri merged(Context c, Bitmap b, byte[] original, float crop, String name, int orientation) throws IOException {
-        if (crop > 1.01f) {
-            Rect r = centre(b.getWidth(), b.getHeight(), crop);
+    /** orientation: rotação EXIF a escrever, ou 0 para manter a do original. glow: mapa para Ultra HDR, ou null. */
+    static Uri merged(Context c, Bitmap b, byte[] original, float crop, float ratio, String name, int orientation, Develop.Glow glow) throws IOException {
+        int w = b.getWidth(), h = b.getHeight();
+        Rect r = centre(w, h, crop, ratio);
+        if (r.width() < w || r.height() < h) {
             Bitmap k = Bitmap.createBitmap(b, r.left, r.top, r.width(), r.height());
             b.recycle();
             b = k;
         }
-        return write(c, name + ".jpg", "image/jpeg", encode(c, b, original, orientation), null, null, null, 0);
+        byte[] photo = encode(c, b, original, orientation);
+        if (glow != null && glow.map != null) try {
+            photo = GainMap.attach(photo, map(glow, r, w / (float) glow.w), glow.max);
+        } catch (Exception e) { /* fica a fotografia normal */ }
+        return write(c, name + ".jpg", "image/jpeg", photo, null, null, null, 0);
+    }
+
+    /** A parte do mapa que corresponde ao recorte da fotografia, em JPEG. */
+    private static byte[] map(Develop.Glow g, Rect r, float k) {
+        int x0 = Math.round(r.left / k), y0 = Math.round(r.top / k), w = Math.min(g.w - x0, Math.max(1, Math.round(r.width() / k))), h = Math.min(g.h - y0, Math.max(1, Math.round(r.height() / k)));
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) px[y * w + x] = 0xFF000000 | (g.map[(y0 + y) * g.w + x0 + x] & 255) * 0x010101;
+        Bitmap b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 92, o);
+        b.recycle();
+        return o.toByteArray();
+    }
+
+    static byte[] read(File f) throws IOException {
+        byte[] o = new byte[(int) f.length()];
+        FileInputStream i = new FileInputStream(f);
+        try { for (int n = 0, k; n < o.length; n += k) if ((k = i.read(o, n, o.length - n)) < 0) throw new IOException("ficheiro curto"); } finally { i.close(); }
+        return o;
+    }
+
+    static void keep(File f, byte[] data) throws IOException { FileOutputStream o = new FileOutputStream(f); try { o.write(data); } finally { o.close(); } }
+
+    /** Restos de quando a app foi fechada a meio; as fotos por acabar (pend_) ficam para se recuperarem. */
+    static void clean(Context c) {
+        File[] all = c.getCacheDir().listFiles();
+        if (all != null) for (File f : all) { String n = f.getName(); for (String s : new String[]{"raw", "pano", "foto_", "arrasto", "pilha", "video", "meio_"}) if (n.startsWith(s)) { f.delete(); break; } }
+    }
+
+    /** Graus a rodar para a direita para uma foto destas ficar de pé. */
+    static int degrees(byte[] jpeg) {
+        try {
+            int v = ExifInterface.class.getConstructor(InputStream.class).newInstance(new java.io.ByteArrayInputStream(jpeg)).getAttributeInt("Orientation", 1);
+            return v == 6 ? 90 : v == 3 ? 180 : v == 8 ? 270 : 0;
+        } catch (Throwable t) { return 0; }
     }
 
     /** JPEG novo a partir dos píxeis, com os EXIF do original. Recicla o bitmap. */
@@ -146,12 +188,7 @@ final class Saver {
             for (String tag : TAGS) { String v = a.getAttribute(tag); if (v != null) e.setAttribute(tag, v); }
             if (orientation > 0) e.setAttribute("Orientation", String.valueOf(orientation));
             e.saveAttributes();
-            byte[] res = new byte[(int) out.length()];
-            FileInputStream i = new FileInputStream(out);
-            int n = 0;
-            while (n < res.length) { int x = i.read(res, n, res.length - n); if (x < 0) break; n += x; }
-            i.close();
-            return res;
+            return read(out);
         } finally { in.delete(); out.delete(); }
     }
 
@@ -160,15 +197,7 @@ final class Saver {
         o.inSampleSize = 16;
         Bitmap b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
         if (b == null) return null;
-        int deg = 0;
-        try {
-            // Só interessa a rotação; a miniatura é circular.
-            InputStream in = new java.io.ByteArrayInputStream(jpeg);
-            ExifInterface e = ExifInterface.class.getConstructor(InputStream.class).newInstance(in);
-            int v = e.getAttributeInt("Orientation", 1);
-            deg = v == 6 ? 90 : v == 3 ? 180 : v == 8 ? 270 : 0;
-        } catch (Throwable t) { /* sem rotação */ }
-        return turn(b, deg);
+        return turn(b, degrees(jpeg));
     }
 
     static Bitmap turn(Bitmap b, int deg) {

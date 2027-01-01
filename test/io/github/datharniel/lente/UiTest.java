@@ -11,11 +11,13 @@ public class UiTest {
         l.focusCalibrated = true; l.evMin = -24; l.evMax = 24; l.evStep = 1 / 6f; l.isoMin = 50; l.isoMax = 6400; l.timeMin = 20000; l.timeMax = 8000000000L; l.raw = true;
         l.zoomMin = ratio; l.zoomMax = id == null ? 8 : ratio * 4;
         for (int h : new int[]{2160, 1080}) for (int fps : new int[]{30, 60, 24}) l.videoModes.add(new int[]{h * 16 / 9, h, fps});
+        if (id == null) for (int fps : new int[]{120, 240}) l.fastModes.add(new int[]{1920, 1080, fps}); l.tenBit = true;
         if (id == null) l.forVideo(.5f, 20); else l.forVideo(ratio, ratio); return l;
     }
     static class H implements Hud.Host {
         String last = ""; Settings s;
         public void onChip(int i) { s.select(i); s.systemZoom = s.lens.isMain(); last = "chip" + i; } public void onSettings() { last = "set"; }
+        public void onMode(int m) { last = "mode" + m; if (s.modeProblem(m) == null) s.mode = m; } public void onClip(int t) { last = "clip" + t; s.setClip(t); } public void onVideoMode(int[] m) { last = "video" + Settings.videoLabel(m); s.setVideoMode(m); } public void onSpeed(int t) { last = "speed" + t; s.speed = t; } public void onTenBit() { last = "ten"; s.tenBit = !s.tenBit; }
         public void onToggle(int w) { last = "toggle" + w; } public void onTapFocus(float u, float v) { last = String.format(Locale.ROOT, "focus %.2f %.2f", u, v); }
         public void onShutter() { last = "shutter"; } public void onThumb() { last = "thumb"; } public void onDiagnostics() { last = "diag"; } public void onSample() { last = "sample"; } public void onBurst(boolean on) { last = "burst" + on; } public void onMemory(int i) { last = "mem" + i; } public void onSaveMemory() { last = "save"; } public void onEditMemory(int i) { last = "edit" + i; } public void onTick() {}
     }
@@ -54,6 +56,18 @@ public class UiTest {
         h.draw(new android.graphics.Canvas(i)); new File("build/ui").mkdirs(); javax.imageio.ImageIO.write(i, "png", new File("build/ui/" + file + ".png"));
     }
 
+    static void tile(Hud h, int i, float d, float tw) { tap(h, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, h.view.top + 18 * d + (i / 3) * 70 * d + 31 * d); }
+    /** Painel do vídeo: normal, lento, acelerado, 10 bits; e as lentes que cada um permite. */
+    static void clips(Hud hud, H host, Settings s, int w, float d, float tw, String name, String chips, boolean macroMain) throws Exception {
+        float sh = f(hud, "shutterY"); s.select(2); tap(hud, w * .29f, sh); ok(hud.sheet == Hud.SHEET_CLIP, "painel do vídeo"); shot(hud, false, name + "-clip0");
+        tile(hud, 9, d, tw); ok(host.last.equals("ten") && s.tenBit, "10 bits " + host.last); tile(hud, 4, d, tw); ok(host.last.equals("video4K 60") && s.fps == 60, host.last);
+        tile(hud, 1, d, tw); ok(s.clip == Settings.SLOW && Settings.videoLabel(s.videoMode()).equals("1080p 120") && !s.withSound(), "lenta"); ok(labels(s).equals(macroMain ? "macro 1 2" : "1 2"), "lentes em câmara lenta " + labels(s)); ok(!s.enabled(Settings.FOCUS) && !s.enabled(Settings.TIME) && !s.enabled(Settings.ISO) && s.enabled(Settings.ZOOM) && s.enabled(Settings.EV), "lenta no automático"); tile(hud, 4, d, tw); ok(Settings.videoLabel(s.videoMode()).equals("1080p 240") && s.fps == 60, "240"); shot(hud, false, name + "-clip1"); String slow = s.save();
+        ok(s.flip() && s.clip == Settings.SLOW && s.frontLens() && labels(s).equals(",8 2"), "lenta à frente " + labels(s)); s.flip();
+        tile(hud, 2, d, tw); ok(s.clip == Settings.LAPSE && labels(s).equals(chips) && s.videoMode()[2] == 30 && !s.withSound(), "time-lapse " + labels(s)); tile(hud, 6, d, tw); ok(s.speed == 60, "velocidade " + host.last); tile(hud, 9, d, tw); ok(s.videoHeight == 1080 && s.fps == 60, "tamanho do time-lapse " + host.last); shot(hud, false, name + "-clip2");
+        hud.sheet = 0; hud.recording = true; hud.recordedMs = 754000; hud.audio = -1; shot(hud, false, name + "-lapse"); hud.recording = false; String lapse = s.save();
+        ok(s.restore(slow) && s.clip == Settings.SLOW && s.restore(lapse) && s.clip == Settings.LAPSE && s.restore(slow), "memórias de vídeo"); String old = slow.substring(0, slow.lastIndexOf(';')); ok(s.restore(old.replaceFirst("^[^;]*", "1")) && s.clip == Settings.NORMAL, "memória de vídeo antiga"); ok(labels(s).equals(chips), "lentes de volta"); s.tenBit = false; s.setVideoMode(s.lens.videoModes.get(0)); s.select(2);
+    }
+
     static void phone(String name, int w, int h, float density, int insetTop, java.util.List<Lens> ls, String chips, boolean macroMain) throws Exception {
         ls = new ArrayList<>(ls); Lens fr = lens(null, .8f, 2.7f, 3.7f, name.contains("pro") ? 5 : 0); fr.front = true; fr.unit = .8f; fr.zoomMax = 4; fr.forVideo(.8f, 4); ls.add(fr);
         Settings s = new Settings(); s.build(ls);
@@ -65,7 +79,7 @@ public class UiTest {
         float d = density, chipsY = f(hud, "chipsY"), tabs = f(hud, "tabsY"), ruler = f(hud, "rulerY"), val = f(hud, "valueY"), sh = f(hud, "shutterY"), bar = f(hud, "barY");
         ok(hud.view.top >= bar + 20 * d, name + " barra tapa o visor"); ok(val - 14 * d >= hud.view.bottom, name + " valor tapa o visor");
         ok(sh + 38 * d <= h - 24 * d, name + " obturador fora do ecrã " + (h - 24 * d - sh) / d); ok(tabs + 20 * d < sh - 38 * d, name + " separadores tocam no obturador");
-        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .29f, sh); ok(host.last.equals("toggle12"), "modo"); tap(hud, w * .71f, sh); ok(host.last.equals("toggle15"), "vídeo"); tap(hud, w * .88f, sh); ok(host.last.equals("toggle14"), "virar"); tap(hud, w * .12f, sh); ok(host.last.equals("thumb"), "miniatura");
+        tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "obturador"); tap(hud, w * .29f, sh); ok(hud.sheet == Hud.SHEET_MODE, "modo"); tap(hud, w * .29f, sh); ok(hud.sheet == Hud.NONE, "fechar modos"); tap(hud, w * .71f, sh); ok(host.last.equals("toggle15"), "vídeo"); tap(hud, w * .88f, sh); ok(host.last.equals("toggle14"), "virar"); tap(hud, w * .12f, sh); ok(host.last.equals("thumb"), "miniatura");
         for (int i = 0; i < 3; i++) { tap(hud, w * (i + .5f) / 5, bar); ok(host.last.equals("toggle" + i), "barra " + i); }
         tap(hud, w / 4f, hud.view.top + hud.view.height() / 4); ok(host.last.equals("focus 0.25 0.25"), "toque " + host.last);
         for (int i = 0; i < 6; i++) { tap(hud, 12 * d + (w - 24 * d) * (i + .5f) / 6, tabs); ok(s.tab == i, "tab " + i); }
@@ -73,9 +87,15 @@ public class UiTest {
         hud.onTouchEvent(new MotionEvent(0, w / 2f, sh)); hud.later.run(); ok(host.last.equals("bursttrue"), "rajada"); hud.onTouchEvent(new MotionEvent(1, w / 2f, sh)); ok(host.last.equals("burstfalse"), "fim da rajada " + host.last);
         // menu
         tap(hud, w * .9f, bar); ok(hud.sheet == Hud.SHEET_MENU, "menu"); float tw = (w - 56 * d) / 3;
-        int[] item = {5, 6, 7, 8, 9, 10, 18, 19, 20, 11, 21}; for (int i = 0; i < 11; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + item[i]), "menu " + i + host.last); }
+        int[] item = {5, 6, 7, 8, 9, 10, 22, 23, 18, 19, 20, 11, 21}; for (int i = 0; i < 13; i++) { tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("toggle" + item[i]), "menu " + i + host.last); }
         s.grid = s.level = s.histogram = s.zebra = true; hud.update = "1.3.0"; hud.roll = 4; hud.histogram = Analysis.histogram(new int[]{0}); shot(hud, false, name + "-menu"); s.grid = s.level = s.histogram = s.zebra = false; hud.update = null;
         tap(hud, w / 2f, hud.view.bottom - 30 * d); ok(hud.sheet == Hud.NONE, "fechar menu");
+        // painel dos modos, e a parte do visor que fica na foto
+        for (int i = 0; i < Settings.ORDER.length; i++) { tap(hud, w * .29f, sh); if (i == 1) shot(hud, false, name + "-modos"); tap(hud, 20 * d + (i % 3) * (tw + 8 * d) + tw / 2, hud.view.top + 18 * d + (i / 3) * 82 * d + 37 * d); ok(host.last.equals("mode" + Settings.ORDER[i]) && hud.sheet == Hud.NONE && s.mode == Settings.ORDER[i], "modo " + i + host.last); }
+        s.mode = 0; RectF fr2 = new RectF(); for (int a = 0; a < 3; a++) { s.aspect = a; hud.frame(fr2); float k = fr2.height() / fr2.width(), want = a == 0 ? 4 / 3f : a == 1 ? 16 / 9f : 1; ok(Math.abs(k - want) < .01 && fr2.left >= hud.view.left && fr2.right <= hud.view.right && fr2.top >= hud.view.top && fr2.bottom <= hud.view.bottom, "formato " + a + " " + k); s.grid = true; if (a > 0) shot(hud, false, name + "-formato" + a); } host.last = ""; s.aspect = 2; tap(hud, w / 2f, hud.view.top + 20 * d); ok(host.last.equals(""), "toque fora da foto"); s.aspect = 0; s.grid = false;
+        // captura longa: só o obturador responde
+        s.mode = Settings.STARS; hud.running = true; hud.status = "0:24 de 2:00 · toca para acabar"; hud.shotProgress = .2f; hud.busy = true; hud.jobs = 3; hud.joinProgress = .4f; shot(hud, false, name + "-estrelas"); host.last = ""; tap(hud, w * .29f, sh); tap(hud, w * .1f, bar); tap(hud, w / 2f, hud.view.centerY()); ok(host.last.equals("") && hud.sheet == 0, "toques nas estrelas"); tap(hud, w / 2f, sh); ok(host.last.equals("shutter"), "acabar estrelas"); hud.running = hud.busy = false; hud.status = null; hud.shotProgress = -1; s.mode = Settings.PORTRAIT; shot(hud, false, name + "-fila"); hud.joinProgress = -1; hud.jobs = 0; s.mode = 0;
+        for (int i : new int[]{Hud.T_FLIP, Hud.T_MEMORY, Hud.T_VIDEO, -1 - Settings.PORTRAIT}) { Bitmap ic = hud.shortcut(i); ok(ic.getWidth() == 192, "atalho"); javax.imageio.ImageIO.write(ic.i, "png", new File("build/ui/atalho" + i + ".png")); }
         // memórias
         s.memories.clear(); s.memories.add(new String[]{"Flores", s.save()}); s.setPos(Settings.TIME, .3f); s.memories.add(new String[]{"Lua por cima do rio", s.save()});
         int iso = s.iso; long tn = s.timeNs; s.select(2); s.expAuto = true; ok(s.restore(s.memories.get(1)[1]) && !s.expAuto && s.iso == iso && s.timeNs == tn, "restaurar"); ok(s.restore(s.memories.get(0)[1]) && s.expAuto, "restaurar auto"); ok(!s.restore("x;1") && !s.restore(""), "memória estragada");
@@ -94,10 +114,11 @@ public class UiTest {
         s.select(2); String photo = s.save(); s.setVideo(true); hud.relayout(w, h); StringBuilder vb = new StringBuilder(); for (Settings.Chip k : s.chips) vb.append(k.label).append(' ');
         ok(vb.toString().trim().equals(chips), name + " chips de vídeo " + vb); ok(Math.abs(hud.view.width() / hud.view.height() - 9 / 16f) < .001 && hud.view.left > 0, "visor 16:9");
         Lens vl = s.lens; for (Settings.Chip k : s.chips) if (!k.macro) ok(k.lens == vl, "mudar de lente a gravar não troca de sessão"); ok(s.chips.get(0).lens == vl == macroMain, "macro em vídeo");
-        ok(s.timeMax() <= 1e9 / 30 + 1 && Settings.videoLabel(s.videoMode()).equals("4K 30"), "modo"); String seen = ""; for (int i = 0; i < 6; i++) { s.nextVideoMode(); seen += Settings.videoLabel(s.videoMode()) + ","; } ok(seen.equals("4K 60,4K 24,1080p 30,1080p 60,1080p 24,4K 30,"), seen);
+        ok(s.timeMax() <= 1e9 / 30 + 1 && Settings.videoLabel(s.videoMode()).equals("4K 30"), "modo"); String seen = ""; for (int[] m : s.lens.videoModes) { s.setVideoMode(m); seen += Settings.videoLabel(s.videoMode()) + ","; } ok(seen.equals("4K 30,4K 60,4K 24,1080p 30,1080p 60,1080p 24,"), seen); s.setVideoMode(s.lens.videoModes.get(0));
+        clips(hud, host, s, w, d, tw, name, chips, macroMain);
         s.setPos(Settings.TIME, 1); ok(s.timeNs <= 1e9 / 30 + 1, "tempo em vídeo"); s.expAuto = true;
         for (int i = 0; i < s.chips.size(); i++) { tap(hud, w / 2f + (i - (s.chips.size() - 1) / 2f) * 48 * d, f(hud, "chipsY")); ok(s.chip == i, "chip de vídeo " + i); ok(s.zoom >= s.lens.zoomMin && s.zoom <= s.lens.zoomMax, "zoom"); s.pos(Settings.ZOOM); s.setPos(Settings.ZOOM, .5f); }
-        s.select(2); s.tab = Settings.ZOOM; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle17"), "qualidade"); shot(hud, false, name + "-video"); String vs = s.save(); ok(Settings.summary(vs).startsWith("Vídeo"), "resumo de vídeo");
+        s.select(2); s.tab = Settings.ZOOM; shot(hud, false, name + "-video"); String vs = s.save(); ok(Settings.summary(vs).startsWith("Vídeo"), "resumo de vídeo");
         hud.recording = true; hud.recordedMs = 83000; hud.audio = .6f; tap(hud, w * .29f, f(hud, "shutterY")); ok(host.last.equals("toggle16"), "pausa"); host.last = ""; tap(hud, w * .88f, f(hud, "shutterY")); tap(hud, w * .71f, f(hud, "shutterY")); ok(host.last.equals(""), "botões escondidos a gravar"); tap(hud, w / 2f, f(hud, "shutterY")); ok(host.last.equals("shutter"), "parar"); s.setPos(Settings.ZOOM, .3f); shot(hud, false, name + "-gravar"); hud.recording = false;
         ok(s.flip() && s.lens.front && s.flip() && s.video, "frente em vídeo"); ok(s.restore(photo) && !s.video, "memória de foto"); ok(s.restore(vs) && s.video, "memória de vídeo"); s.setVideo(false); hud.relayout(w, h); ok(hud.view.left == 0 && s.lens != vl, "voltar às fotos");
         // prender o botão Limpa prepara a amostra; prender uma lente dá o diagnóstico
